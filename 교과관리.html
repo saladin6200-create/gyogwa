@@ -1,0 +1,572 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>교과 관리 프로그램</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  :root { --line:#d5d9e0; --bg:#f5f6f8; --main:#2b5fb4; --bad:#c62828; --ok:#2e7d32; --warn:#b26a00; }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family:"Malgun Gothic","맑은 고딕",sans-serif; font-size:14px; color:#1d2330; background:var(--bg); }
+  header { background:#fff; border-bottom:1px solid var(--line); padding:12px 20px; display:flex; align-items:baseline; gap:14px; flex-wrap:wrap; }
+  header h1 { font-size:18px; margin:0; }
+  header .sub { color:#667; font-size:13px; }
+  nav { display:flex; gap:4px; padding:10px 20px 0; flex-wrap:wrap; }
+  nav button { border:1px solid var(--line); border-bottom:none; background:#e9ecf1; padding:8px 14px; border-radius:6px 6px 0 0; cursor:pointer; font:inherit; }
+  nav button.on { background:#fff; font-weight:bold; color:var(--main); }
+  main { background:#fff; border:1px solid var(--line); margin:0 20px 20px; padding:18px; min-height:400px; }
+  h2 { font-size:16px; margin:0 0 10px; }
+  h3 { font-size:14px; margin:18px 0 8px; }
+  p.help { color:#556; margin:4px 0 12px; line-height:1.6; }
+  table { border-collapse:collapse; }
+  th, td { border:1px solid var(--line); padding:5px 8px; text-align:center; white-space:nowrap; }
+  th { background:#eef1f6; position:sticky; top:0; }
+  td.l { text-align:left; }
+  input[type=text], select, textarea { font:inherit; padding:5px 7px; border:1px solid #b9c0cc; border-radius:4px; }
+  td input[type=text] { width:100%; min-width:60px; text-align:center; border-color:transparent; background:transparent; }
+  td input[type=text]:focus { border-color:var(--main); background:#fff; outline:none; }
+  td input.bad { background:#fde3e3; border-color:var(--bad); }
+  button.b { font:inherit; padding:6px 12px; border:1px solid #9aa4b5; background:#fff; border-radius:4px; cursor:pointer; }
+  button.b.p { background:var(--main); color:#fff; border-color:var(--main); }
+  button.b.d { color:var(--bad); border-color:var(--bad); }
+  button.b:disabled { opacity:.45; cursor:not-allowed; }
+  .row { display:flex; gap:10px; align-items:center; flex-wrap:wrap; margin:8px 0; }
+  .box { border:1px solid var(--line); border-radius:6px; padding:10px 14px; margin:10px 0; line-height:1.7; }
+  .box.err { border-color:var(--bad); background:#fff5f5; }
+  .box.ok { border-color:var(--ok); background:#f3faf3; }
+  .box.warn { border-color:var(--warn); background:#fff9ec; }
+  .scroll { overflow:auto; max-height:65vh; border:1px solid var(--line); }
+  .scroll table { border:none; }
+  .tag { display:inline-block; padding:1px 7px; border-radius:10px; font-size:12px; background:#fff3cd; color:#7a5200; border:1px solid #e6c766; }
+  .stats { display:flex; gap:10px; flex-wrap:wrap; }
+  .stats div { border:1px solid var(--line); border-radius:6px; padding:8px 14px; min-width:90px; text-align:center; }
+  .stats b { display:block; font-size:18px; }
+  textarea { width:100%; min-height:130px; font-family:Consolas,"Malgun Gothic",monospace; }
+  .hide { display:none; }
+</style>
+</head>
+<body>
+<header>
+  <h1>교과 관리 프로그램</h1>
+  <span class="sub">1단계: 기초 설정 · 명단 · 성적 합산과 등급 · 가명 처리</span>
+  <span class="sub" id="saveState"></span>
+</header>
+<nav id="nav"></nav>
+<main id="main"></main>
+
+<script>
+//<CORE>
+// 계산 전용 부분. 화면과 무관하며, 소수 오차가 없도록 모든 점수를 분수(정수/정수)로 계산한다.
+const Core = (() => {
+  const B = BigInt;
+  const NUM_RE = /^\d+(\.\d+)?$/;
+  const gcd = (a, b) => { while (b) { [a, b] = [b, a % b]; } return a; };
+  const F = (n, d = 1n) => { const g = gcd(n, d) || 1n; return { n: n / g, d: d / g }; };
+  // "87.5" 같은 글자를 분수로. 숫자가 아니면 null.
+  function parse(s) {
+    s = String(s ?? '').trim();
+    if (!NUM_RE.test(s)) return null;
+    const [i, f = ''] = s.split('.');
+    return F(B(i + f), 10n ** B(f.length));
+  }
+  const add = (a, b) => F(a.n * b.d + b.n * a.d, a.d * b.d);
+  const mul = (a, b) => F(a.n * b.n, a.d * b.d);
+  const div = (a, b) => F(a.n * b.d, a.d * b.n);
+  const cmp = (a, b) => { const x = a.n * b.d - b.n * a.d; return x > 0n ? 1 : x < 0n ? -1 : 0; };
+  // 반올림(5 이상 올림). digits = 남길 소수 자리 수.
+  const roundQ = (a, digits) => (2n * a.n * 10n ** B(digits) + a.d) / (2n * a.d);
+  const roundF = (a, digits) => F(roundQ(a, digits), 10n ** B(digits));
+  function fmt(a, digits) {
+    const s = roundQ(a, digits).toString().padStart(digits + 1, '0');
+    return digits ? s.slice(0, -digits) + '.' + s.slice(-digits) : s;
+  }
+
+  const TYPES = {
+    g5a5: { name: '5등급 + 성취도(A~E)', grade: true, ach: [[90, 'A'], [80, 'B'], [70, 'C'], [60, 'D'], [0, 'E']] },
+    a5:   { name: '성취도(A~E)만', grade: false, ach: [[90, 'A'], [80, 'B'], [70, 'C'], [60, 'D'], [0, 'E']] },
+    a3:   { name: '성취도 3단계(A~C)', grade: false, ach: [[80, 'A'], [60, 'B'], [0, 'C']] },
+    p:    { name: '이수 여부만(등급·성취도 없음)', grade: false, ach: null },
+  };
+  const GRADE_CUTS = [10, 34, 66, 90]; // 누적 비율(%)
+
+  // 등급: 동점자는 중간 석차((석차 + 석차+동점자수-1)/2)의 백분율로 판정
+  function gradeOf(rank, ties, n) {
+    const v = B(2 * rank + ties - 1) * 100n;      // 중간석차×2×100
+    for (let i = 0; i < GRADE_CUTS.length; i++) if (v <= B(GRADE_CUTS[i]) * 2n * B(n)) return i + 1;
+    return 5;
+  }
+
+  function compute(p) {
+    const errors = [], warnings = [];
+    const type = TYPES[p.type] || TYPES.g5a5;
+    const comps = p.components.map(c => ({ ...c, maxF: parse(c.max), wF: parse(c.weight) }));
+    if (!comps.length) errors.push('평가 요소가 없습니다.');
+    let wOk = true, wSum = F(0n);
+    for (const c of comps) {
+      if (!c.maxF || c.maxF.n === 0n) { errors.push(`[${c.name}] 만점이 올바르지 않습니다.`); c.maxF = null; }
+      if (!c.wF) { errors.push(`[${c.name}] 반영 비율이 올바르지 않습니다.`); wOk = false; }
+      else wSum = add(wSum, c.wF);
+    }
+    if (comps.length && wOk && cmp(wSum, F(100n)) !== 0)
+      errors.push(`반영 비율 합계가 100이 아닙니다. (현재 ${fmt(wSum, 2)})`);
+
+    const seen = new Map();
+    p.students.forEach(s => {
+      if (!String(s.sid).trim()) errors.push('학번이 비어 있는 학생이 있습니다.');
+      seen.set(s.sid, (seen.get(s.sid) || 0) + 1);
+    });
+    for (const [sid, k] of seen) if (k > 1) errors.push(`학번 ${sid}이(가) ${k}번 들어 있습니다.`);
+    if (!p.students.length) errors.push('학생 명단이 없습니다.');
+
+    let missStu = 0, missCell = 0;
+    const rows = p.students.map(s => {
+      let total = F(0n), complete = true, miss = 0;
+      const conv = {};
+      for (const c of comps) {
+        const raw = String(s.scores?.[c.id] ?? '').trim();
+        if (raw === '') { complete = false; miss++; continue; }
+        const v = parse(raw);
+        if (!v) { errors.push(`${s.sid} [${c.name}] 점수 "${raw}"은(는) 숫자가 아닙니다.`); complete = false; continue; }
+        if (c.maxF && cmp(v, c.maxF) > 0) { errors.push(`${s.sid} [${c.name}] 점수 ${raw}이(가) 만점 ${c.max}을(를) 넘습니다.`); complete = false; continue; }
+        if (!c.maxF || !c.wF) { complete = false; continue; }
+        conv[c.id] = div(mul(v, c.wF), c.maxF);
+        total = add(total, conv[c.id]);
+      }
+      if (miss) { missStu++; missCell += miss; }
+      return { s, conv, total: complete ? total : null, key: null, rawInt: null, rank: null, ties: null, grade: null, ach: null };
+    });
+    if (missStu) errors.push(`점수가 입력되지 않은 학생이 ${missStu}명(빈 칸 ${missCell}개) 있습니다.`);
+
+    const done = rows.filter(r => r.total);
+    const digits = p.totalDigits;
+    done.forEach(r => {
+      r.key = digits == null ? r.total : roundF(r.total, digits);
+      r.rawInt = Number(fmt(r.total, 0));
+    });
+    const sorted = [...done].sort((a, b) => cmp(b.key, a.key));
+    const n = sorted.length;
+    for (let i = 0; i < n;) {
+      let j = i;
+      while (j < n && cmp(sorted[j].key, sorted[i].key) === 0) j++;
+      for (let k = i; k < j; k++) {
+        const r = sorted[k];
+        r.rank = i + 1; r.ties = j - i;
+        if (type.grade) r.grade = gradeOf(r.rank, r.ties, n);
+        if (type.ach) r.ach = type.ach.find(([cut]) => r.rawInt >= cut)[1];
+      }
+      i = j;
+    }
+
+    let stats = null;
+    if (n) {
+      const sum = done.reduce((a, r) => a + r.rawInt, 0);
+      const mean = sum / n;
+      const sd = Math.sqrt(done.reduce((a, r) => a + (r.rawInt - mean) ** 2, 0) / n);
+      const count = (f) => done.reduce((m, r) => { const k = f(r); if (k != null) m[k] = (m[k] || 0) + 1; return m; }, {});
+      stats = {
+        n, mean: fmt(F(B(sum), B(n)), 1), sd: sd.toFixed(1),
+        max: Math.max(...done.map(r => r.rawInt)), min: Math.min(...done.map(r => r.rawInt)),
+        grades: count(r => r.grade), achs: count(r => r.ach),
+      };
+    }
+    return { errors, warnings, rows, comps, stats, type, final: errors.length === 0 };
+  }
+
+  // 임시 번호(S0001~S9999)를 무작위로 붙인다. 이미 있는 번호는 바꾸지 않는다.
+  function assignCodes(students, rnd = Math.random) {
+    const used = new Set(students.map(s => s.code).filter(Boolean));
+    const need = students.filter(s => !s.code);
+    if (used.size + need.length > 9000) throw new Error('학생 수가 너무 많습니다.');
+    for (const s of need) {
+      let code;
+      do { code = 'S' + String(1 + Math.floor(rnd() * 9999)).padStart(4, '0'); } while (used.has(code));
+      used.add(code); s.code = code;
+    }
+    return need.length;
+  }
+
+  // 엑셀 붙여넣기(탭) 또는 CSV(쉼표) 글자를 표로.
+  function parseTable(text) {
+    text = String(text).replace(/^\uFEFF/, '');
+    const delim = text.includes('\t') ? '\t' : ',';
+    const out = []; let row = [], cell = '', q = false;
+    for (let i = 0; i < text.length; i++) {
+      const ch = text[i];
+      if (q) {
+        if (ch === '"') { if (text[i + 1] === '"') { cell += '"'; i++; } else q = false; }
+        else cell += ch;
+      } else if (ch === '"' && cell === '') q = true;
+      else if (ch === delim) { row.push(cell); cell = ''; }
+      else if (ch === '\n' || ch === '\r') {
+        if (ch === '\r' && text[i + 1] === '\n') i++;
+        row.push(cell); out.push(row); row = []; cell = '';
+      } else cell += ch;
+    }
+    if (cell !== '' || row.length) { row.push(cell); out.push(row); }
+    return out.map(r => r.map(c => c.trim())).filter(r => r.some(c => c !== ''));
+  }
+
+  function toCSV(rows) {
+    const q = v => { v = String(v ?? ''); return /[",\r\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; };
+    return '\uFEFF' + rows.map(r => r.map(q).join(',')).join('\r\n') + '\r\n';
+  }
+
+  // 임시 번호로 된 점수 파일을 검사한다. 오류가 하나라도 있으면 반영하지 않는다.
+  function checkImport(p, compId, table) {
+    const errors = [], updates = [];
+    const comp = p.components.find(c => c.id === compId);
+    if (!comp) return { errors: ['평가 요소를 고르세요.'], updates, missing: [] };
+    const maxF = parse(comp.max);
+    const byCode = new Map(p.students.filter(s => s.code).map(s => [s.code, s]));
+    const rows = table.filter(r => /^S\d{4}$/i.test(r[0] || ''));
+    const skipped = table.length - rows.length;
+    if (skipped > 1) errors.push(`임시 번호 형식(S0000)이 아닌 줄이 ${skipped}개 있습니다. (제목 줄 1개만 허용)`);
+    if (!rows.length) errors.push('임시 번호가 들어 있는 줄이 없습니다.');
+    const seen = new Set();
+    for (const r of rows) {
+      const code = r[0].toUpperCase(), raw = (r[1] ?? '').trim();
+      if (seen.has(code)) { errors.push(`${code}이(가) 두 번 이상 들어 있습니다.`); continue; }
+      seen.add(code);
+      const s = byCode.get(code);
+      if (!s) { errors.push(`${code}은(는) 명단에 없는 임시 번호입니다.`); continue; }
+      const v = parse(raw);
+      if (!v) { errors.push(`${code}의 점수 "${raw}"은(는) 숫자가 아닙니다.`); continue; }
+      if (maxF && cmp(v, maxF) > 0) { errors.push(`${code}의 점수 ${raw}이(가) 만점 ${comp.max}을(를) 넘습니다.`); continue; }
+      updates.push({ sid: s.sid, name: s.name, code, score: raw, before: String(s.scores?.[compId] ?? '') });
+    }
+    const missing = [...byCode.keys()].filter(c => !seen.has(c)).sort();
+    return { errors, updates, missing };
+  }
+
+  return { parse, add, mul, div, cmp, fmt, roundF, F, gradeOf, compute, assignCodes, parseTable, toCSV, checkImport, TYPES, GRADE_CUTS };
+})();
+//</CORE>
+</script>
+
+<script>
+// ───────────── 화면 ─────────────
+const KEY = 'gyogwa-v1';
+const $ = (s, el = document) => el.querySelector(s);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+function blank() {
+  return {
+    version: 1, subject: '', year: '', semester: '1', gradeYear: '1', teacher: '',
+    type: 'g5a5', totalDigits: 1, nextId: 5,
+    components: [
+      { id: 'c1', name: '지필 1차', kind: '지필', max: '100', weight: '30' },
+      { id: 'c2', name: '지필 2차', kind: '지필', max: '100', weight: '30' },
+      { id: 'c3', name: '수행 1', kind: '수행', max: '100', weight: '20' },
+      { id: 'c4', name: '수행 2', kind: '수행', max: '100', weight: '20' },
+    ],
+    students: [],
+  };
+}
+let P = blank();
+try { const t = localStorage.getItem(KEY); if (t) P = JSON.parse(t); } catch (e) {}
+
+let saveTimer = null;
+function save() {
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(() => {
+    try {
+      localStorage.setItem(KEY, JSON.stringify(P));
+      $('#saveState').textContent = '자동 저장됨 ' + new Date().toLocaleTimeString('ko-KR');
+    } catch (e) { $('#saveState').textContent = '자동 저장 실패: 저장 파일로 내보내세요'; }
+  }, 300);
+}
+
+function download(name, text, mime = 'text/csv') {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([text], { type: mime + ';charset=utf-8' }));
+  a.download = name; document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+}
+// 엑셀이 저장한 CSV는 UTF-8이 아닐 수 있어 두 가지로 읽어 본다.
+async function readText(file) {
+  const buf = await file.arrayBuffer();
+  try { return new TextDecoder('utf-8', { fatal: true }).decode(buf); }
+  catch (e) { return new TextDecoder('euc-kr').decode(buf); }
+}
+const fileTag = () => [P.gradeYear && P.gradeYear + '학년', P.subject].filter(Boolean).join('_') || '과목';
+
+const TABS = [['setup', '① 기초 설정'], ['roster', '② 명단'], ['scores', '③ 점수 입력'], ['result', '④ 결과'], ['pseudo', '⑤ 가명 처리'], ['file', '⑥ 저장·불러오기']];
+let tab = 'setup';
+function go(t) {
+  tab = t;
+  $('#nav').innerHTML = TABS.map(([k, n]) => `<button class="${k === tab ? 'on' : ''}" data-tab="${k}">${n}</button>`).join('');
+  VIEW[tab]();
+}
+$('#nav').addEventListener('click', e => { const t = e.target.dataset.tab; if (t) go(t); });
+
+const VIEW = {};
+
+// ① 기초 설정
+VIEW.setup = () => {
+  const typeOpts = Object.entries(Core.TYPES).map(([k, v]) => `<option value="${k}" ${P.type === k ? 'selected' : ''}>${v.name}</option>`).join('');
+  const dOpts = [[1, '소수 둘째 자리에서 반올림(첫째 자리까지)'], [2, '소수 셋째 자리에서 반올림(둘째 자리까지)'], [0, '소수 첫째 자리에서 반올림(정수)'], [null, '반올림하지 않음']]
+    .map(([v, n]) => `<option value="${v}" ${P.totalDigits === v ? 'selected' : ''}>${n}</option>`).join('');
+  $('#main').innerHTML = `
+    <h2>과목 정보</h2>
+    <div class="row">
+      <label>과목 <input type="text" data-f="subject" value="${esc(P.subject)}" placeholder="예: 통합사회1"></label>
+      <label>학년도 <input type="text" data-f="year" value="${esc(P.year)}" size="6" placeholder="2027"></label>
+      <label>학기 <select data-f="semester"><option ${P.semester === '1' ? 'selected' : ''}>1</option><option ${P.semester === '2' ? 'selected' : ''}>2</option></select></label>
+      <label>학년 <select data-f="gradeYear">${['1', '2', '3'].map(g => `<option ${P.gradeYear === g ? 'selected' : ''}>${g}</option>`).join('')}</select></label>
+      <label>담당 교사 <input type="text" data-f="teacher" value="${esc(P.teacher)}" size="10"></label>
+    </div>
+    <div class="row">
+      <label>성적 산출 방식 <select data-f="type">${typeOpts}</select></label>
+      <label>석차 기준 점수 <select data-f="totalDigits">${dOpts}</select></label>
+    </div>
+    <p class="help">석차 기준 점수의 반올림 자리는 학교 규정을 따르는 항목입니다. 이 프로그램의 석차·등급은 교사 확인용이며 공식 값은 나이스 결과를 따릅니다.</p>
+    <h2>평가 계획</h2>
+    <p class="help">만점은 그 평가의 원래 만점, 반영 비율은 학기 성적에 들어가는 비율(%)입니다. 반영 비율 합계는 100이어야 합니다.</p>
+    <table><thead><tr><th>평가 이름</th><th>구분</th><th>만점</th><th>반영 비율(%)</th><th></th></tr></thead>
+    <tbody id="compBody">${P.components.map((c, i) => `<tr>
+      <td><input type="text" data-c="${i}" data-k="name" value="${esc(c.name)}"></td>
+      <td><select data-c="${i}" data-k="kind"><option ${c.kind === '지필' ? 'selected' : ''}>지필</option><option ${c.kind === '수행' ? 'selected' : ''}>수행</option></select></td>
+      <td><input type="text" data-c="${i}" data-k="max" value="${esc(c.max)}"></td>
+      <td><input type="text" data-c="${i}" data-k="weight" value="${esc(c.weight)}"></td>
+      <td><button class="b d" data-del="${i}">삭제</button></td></tr>`).join('')}</tbody>
+    <tfoot><tr><th colspan="3">반영 비율 합계</th><th id="wsum"></th><th></th></tr></tfoot></table>
+    <div class="row"><button class="b" id="addComp">평가 추가</button></div>`;
+  const wsum = () => {
+    let s = Core.F(0n), ok = true;
+    P.components.forEach(c => { const v = Core.parse(c.weight); if (v) s = Core.add(s, v); else ok = false; });
+    const good = ok && Core.cmp(s, Core.F(100n)) === 0;
+    $('#wsum').innerHTML = ok ? `<span style="color:${good ? 'var(--ok)' : 'var(--bad)'}">${Core.fmt(s, 2).replace(/\.?0+$/, '')}${good ? ' ✔' : ' (100이어야 함)'}</span>` : '<span style="color:var(--bad)">숫자 오류</span>';
+  };
+  wsum();
+  $('#main').oninput = $('#main').onchange = e => {
+    const t = e.target;
+    if (t.dataset.f) { let v = t.value; if (t.dataset.f === 'totalDigits') v = v === 'null' ? null : Number(v); P[t.dataset.f] = v; }
+    else if (t.dataset.c != null) { P.components[+t.dataset.c][t.dataset.k] = t.value.trim(); wsum(); }
+    save();
+  };
+  $('#main').onclick = e => {
+    if (e.target.id === 'addComp') { P.components.push({ id: 'c' + P.nextId++, name: '수행 ' + (P.components.filter(c => c.kind === '수행').length + 1), kind: '수행', max: '100', weight: '0' }); save(); VIEW.setup(); }
+    const d = e.target.dataset.del;
+    if (d != null) {
+      const c = P.components[+d];
+      const has = P.students.some(s => String(s.scores?.[c.id] ?? '') !== '');
+      if (!confirm(`"${c.name}"을(를) 삭제할까요?` + (has ? '\n입력된 점수도 함께 지워집니다.' : ''))) return;
+      P.components.splice(+d, 1); P.students.forEach(s => { if (s.scores) delete s.scores[c.id]; });
+      save(); VIEW.setup();
+    }
+  };
+};
+
+// ② 명단
+VIEW.roster = () => {
+  $('#main').oninput = $('#main').onchange = null;
+  $('#main').innerHTML = `
+    <h2>학생 명단 <span class="tag">${P.students.length}명</span></h2>
+    <p class="help">엑셀에서 <b>학번, 이름, 반</b> 순서의 칸을 복사해 아래에 붙여 넣고 "명단에 추가"를 누르세요. 반은 비워도 됩니다. 이미 있는 학번은 이름과 반만 고칩니다.</p>
+    <textarea id="rosterIn" placeholder="10101&#9;김하늘&#9;1&#10;10102&#9;이바다&#9;1"></textarea>
+    <div class="row"><button class="b p" id="rosterAdd">명단에 추가</button><span id="rosterMsg"></span></div>
+    <div class="scroll"><table><thead><tr><th>순번</th><th>학번</th><th>이름</th><th>반</th><th></th></tr></thead><tbody>
+    ${P.students.map((s, i) => `<tr><td>${i + 1}</td><td>${esc(s.sid)}</td><td>${esc(s.name)}</td><td>${esc(s.cls)}</td><td><button class="b d" data-del="${i}">삭제</button></td></tr>`).join('') || '<tr><td colspan="5">명단이 없습니다.</td></tr>'}
+    </tbody></table></div>`;
+  $('#main').onclick = e => {
+    if (e.target.id === 'rosterAdd') {
+      const rows = Core.parseTable($('#rosterIn').value).filter(r => /^\d+$/.test(r[0] || ''));
+      if (!rows.length) { $('#rosterMsg').textContent = '학번(숫자)이 들어 있는 줄이 없습니다.'; return; }
+      const dup = rows.map(r => r[0]).filter((v, i, a) => a.indexOf(v) !== i);
+      if (dup.length) { $('#rosterMsg').textContent = '붙여 넣은 내용에 같은 학번이 있습니다: ' + [...new Set(dup)].join(', '); return; }
+      let added = 0, changed = 0;
+      for (const [sid, name = '', cls = ''] of rows) {
+        const old = P.students.find(s => s.sid === sid);
+        if (old) { old.name = name; if (cls) old.cls = cls; changed++; }
+        else { P.students.push({ sid, name, cls, code: '', scores: {} }); added++; }
+      }
+      P.students.sort((a, b) => a.sid.localeCompare(b.sid, 'ko', { numeric: true }));
+      save(); VIEW.roster();
+      $('#rosterMsg').textContent = `추가 ${added}명, 수정 ${changed}명`;
+    }
+    const d = e.target.dataset.del;
+    if (d != null) {
+      const s = P.students[+d];
+      if (!confirm(`${s.sid} ${s.name} 학생을 명단에서 삭제할까요? 입력된 점수도 지워집니다.`)) return;
+      P.students.splice(+d, 1); save(); VIEW.roster();
+    }
+  };
+};
+
+// ③ 점수 입력
+VIEW.scores = () => {
+  $('#main').onclick = null;
+  if (!P.students.length) { $('#main').innerHTML = '<h2>점수 입력</h2><p class="help">먼저 ② 명단에서 학생을 넣으세요.</p>'; return; }
+  $('#main').innerHTML = `
+    <h2>점수 입력</h2>
+    <p class="help">칸에 직접 넣거나, 엑셀에서 점수 칸들을 복사한 뒤 시작할 칸을 누르고 붙여 넣으세요(Ctrl+V). 여러 줄·여러 열이 한꺼번에 들어갑니다. 빨간 칸은 숫자가 아니거나 만점을 넘은 점수입니다.</p>
+    <div class="scroll"><table id="grid"><thead><tr><th>학번</th><th>이름</th><th>반</th>
+    ${P.components.map(c => `<th>${esc(c.name)}<br><small>만점 ${esc(c.max)}</small></th>`).join('')}</tr></thead><tbody>
+    ${P.students.map((s, r) => `<tr><td>${esc(s.sid)}</td><td>${esc(s.name)}</td><td>${esc(s.cls)}</td>
+      ${P.components.map((c, k) => `<td><input type="text" data-r="${r}" data-k="${k}" value="${esc(s.scores?.[c.id] ?? '')}"></td>`).join('')}</tr>`).join('')}
+    </tbody></table></div>`;
+  const check = inp => {
+    const c = P.components[+inp.dataset.k], v = inp.value.trim();
+    const f = Core.parse(v), m = Core.parse(c.max);
+    inp.classList.toggle('bad', v !== '' && (!f || (m && Core.cmp(f, m) > 0)));
+  };
+  const set = (r, k, v) => {
+    const s = P.students[r], c = P.components[k];
+    if (!s || !c) return false;
+    (s.scores ||= {})[c.id] = v;
+    const inp = $(`#grid input[data-r="${r}"][data-k="${k}"]`);
+    inp.value = v; check(inp); return true;
+  };
+  document.querySelectorAll('#grid input').forEach(check);
+  const g = $('#grid');
+  g.oninput = e => { const t = e.target; set(+t.dataset.r, +t.dataset.k, t.value.trim() === '' ? '' : t.value.trim()); save(); };
+  g.onpaste = e => {
+    const t = e.target; if (t.dataset.r == null) return;
+    const text = e.clipboardData.getData('text');
+    if (!/[\t\n]/.test(text.trim())) return;
+    e.preventDefault();
+    const rows = text.replace(/\r/g, '').replace(/\n$/, '').split('\n').map(l => l.split('\t'));
+    rows.forEach((row, i) => row.forEach((v, j) => set(+t.dataset.r + i, +t.dataset.k + j, v.trim())));
+    save();
+  };
+  g.onkeydown = e => {
+    const t = e.target; if (t.dataset.r == null) return;
+    const d = e.key === 'Enter' || e.key === 'ArrowDown' ? 1 : e.key === 'ArrowUp' ? -1 : 0;
+    if (!d) return;
+    const n = $(`#grid input[data-r="${+t.dataset.r + d}"][data-k="${t.dataset.k}"]`);
+    if (n) { e.preventDefault(); n.focus(); n.select(); }
+  };
+};
+
+// ④ 결과
+let sortBy = 'sid';
+VIEW.result = () => {
+  $('#main').oninput = $('#main').onchange = null;
+  const R = Core.compute(P);
+  const dg = P.totalDigits;
+  const keyTxt = r => r.key ? (dg == null ? Core.fmt(r.total, 4) : Core.fmt(r.key, dg)) : '';
+  const rows = [...R.rows];
+  if (sortBy === 'rank') rows.sort((a, b) => (a.rank ?? 1e9) - (b.rank ?? 1e9));
+  const head = ['학번', '이름', '반', ...R.comps.map(c => c.name + ' 환산'), '합계', '석차 기준 점수', '원점수', '석차', '동석차 수', ...(R.type.grade ? ['등급'] : []), ...(R.type.ach ? ['성취도'] : [])];
+  const line = r => [r.s.sid, r.s.name, r.s.cls, ...R.comps.map(c => r.conv[c.id] ? Core.fmt(r.conv[c.id], 2) : ''),
+    r.total ? Core.fmt(r.total, 2) : '', keyTxt(r), r.rawInt ?? '', r.rank ?? '', r.ties ?? '', ...(R.type.grade ? [r.grade ?? ''] : []), ...(R.type.ach ? [r.ach ?? ''] : [])];
+  const st = R.stats;
+  const dist = (obj, keys, unit) => keys.map(k => `<div><b>${obj[k] || 0}</b>${k}${unit} (${st.n ? ((obj[k] || 0) / st.n * 100).toFixed(1) : 0}%)</div>`).join('');
+  $('#main').innerHTML = `
+    <h2>결과 <span class="tag">교사 확인용</span></h2>
+    ${R.final
+      ? `<div class="box ok"><b>검사 통과.</b> 반영 비율, 만점, 학번 중복, 미입력을 모두 확인했습니다. (${st.n}명)</div>`
+      : `<div class="box err"><b>검사에서 걸린 항목 ${R.errors.length}개.</b> 모두 해결해야 결과 파일을 내보낼 수 있습니다. 아래 표는 임시 결과입니다.<br>${R.errors.slice(0, 30).map(esc).join('<br>')}${R.errors.length > 30 ? `<br>… 외 ${R.errors.length - 30}개` : ''}</div>`}
+    ${st ? `<h3>통계 (원점수 기준, 합계가 나온 ${st.n}명)</h3>
+      <div class="stats"><div><b>${st.n}</b>인원</div><div><b>${st.mean}</b>평균</div><div><b>${st.sd}</b>표준편차</div><div><b>${st.max}</b>최고</div><div><b>${st.min}</b>최저</div></div>
+      ${R.type.grade ? `<h3>등급 분포</h3><div class="stats">${dist(st.grades, [1, 2, 3, 4, 5], '등급')}</div>` : ''}
+      ${R.type.ach ? `<h3>성취도 분포</h3><div class="stats">${dist(st.achs, R.type.ach.map(a => a[1]), '')}</div>` : ''}` : ''}
+    <div class="row" style="margin-top:16px">
+      <button class="b" id="sortBtn">${sortBy === 'sid' ? '석차 순으로 보기' : '학번 순으로 보기'}</button>
+      <button class="b p" id="expBtn" ${R.final ? '' : 'disabled'}>결과 파일 내보내기(CSV)</button>
+    </div>
+    <div class="scroll"><table><thead><tr>${head.map(h => `<th>${esc(h)}</th>`).join('')}</tr></thead><tbody>
+    ${rows.map(r => `<tr>${line(r).map(v => `<td>${esc(v)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>
+    <p class="help">합계 = 각 평가의 (점수 ÷ 만점 × 반영 비율)의 합. 원점수 = 합계를 소수 첫째 자리에서 반올림한 정수. 등급 = 석차 기준 점수의 석차로 누적 10 / 34 / 66 / 90 / 100% 기준, 동점자는 중간 석차로 판정. 동점자 처리·반올림·인정점의 공식 기준은 학교 담당자와 나이스 결과를 따릅니다.</p>`;
+  $('#main').onclick = e => {
+    if (e.target.id === 'sortBtn') { sortBy = sortBy === 'sid' ? 'rank' : 'sid'; VIEW.result(); }
+    if (e.target.id === 'expBtn') download(`성적결과_${fileTag()}.csv`, Core.toCSV([head, ...R.rows.map(line)]));
+  };
+};
+
+// ⑤ 가명 처리
+let pending = null;
+VIEW.pseudo = () => {
+  $('#main').oninput = $('#main').onchange = null;
+  const noCode = P.students.filter(s => !s.code).length;
+  const compOpts = P.components.map(c => `<option value="${c.id}">${esc(c.name)} (만점 ${esc(c.max)})</option>`).join('');
+  $('#main').innerHTML = `
+    <h2>가명 처리</h2>
+    <p class="help">Claude에 자료를 보낼 때는 이름·학번 대신 <b>임시 번호</b>만 씁니다. 임시 번호와 학생을 잇는 대응표는 이 컴퓨터 안에만 있습니다.</p>
+    <div class="box ${noCode ? 'warn' : 'ok'}">전체 ${P.students.length}명 중 임시 번호가 있는 학생 ${P.students.length - noCode}명${noCode ? `, 없는 학생 ${noCode}명` : ''}</div>
+    <div class="row">
+      <button class="b p" id="mkCode" ${noCode ? '' : 'disabled'}>임시 번호 만들기</button>
+      <button class="b" id="expAnon" ${P.students.length && !noCode ? '' : 'disabled'}>가명 명단 내보내기 (Claude에 보내도 됨)</button>
+      <button class="b d" id="expMap" ${P.students.length && !noCode ? '' : 'disabled'}>대응표 내보내기 (보관용, 외부 전송 금지)</button>
+    </div>
+    <h3>Claude 채점 결과 불러오기</h3>
+    <p class="help">첫 칸이 임시 번호, 둘째 칸이 점수인 파일(CSV)을 고르거나 내용을 붙여 넣으세요. 검사를 통과한 뒤 "반영"을 눌러야 점수에 들어갑니다.</p>
+    <div class="row"><label>넣을 평가 <select id="impComp">${compOpts}</select></label><input type="file" id="impFile" accept=".csv,.txt,.tsv"></div>
+    <textarea id="impText" placeholder="임시번호,점수&#10;S0137,18&#10;S2291,15.5"></textarea>
+    <div class="row"><button class="b" id="impCheck">검사하기</button></div>
+    <div id="impOut"></div>
+    <h3>대응표 (화면에서만 확인)</h3>
+    <div class="row"><button class="b" id="showMap">대응표 보기 / 숨기기</button></div>
+    <div class="scroll hide" id="mapBox"><table><thead><tr><th>임시 번호</th><th>학번</th><th>이름</th><th>반</th></tr></thead><tbody>
+    ${P.students.map(s => `<tr><td>${esc(s.code || '-')}</td><td>${esc(s.sid)}</td><td>${esc(s.name)}</td><td>${esc(s.cls)}</td></tr>`).join('')}</tbody></table></div>`;
+  $('#impFile').onchange = async e => { if (e.target.files[0]) $('#impText').value = await readText(e.target.files[0]); };
+  $('#main').onclick = e => {
+    const id = e.target.id;
+    if (id === 'mkCode') {
+      const rnd = () => crypto.getRandomValues(new Uint32Array(1))[0] / 4294967296;
+      Core.assignCodes(P.students, rnd); save(); VIEW.pseudo();
+    }
+    if (id === 'expAnon') {
+      const list = [...P.students].sort((a, b) => a.code.localeCompare(b.code));
+      download(`가명명단_${fileTag()}.csv`, Core.toCSV([['임시번호', '점수'], ...list.map(s => [s.code, ''])]));
+    }
+    if (id === 'expMap') {
+      if (!confirm('대응표에는 학번과 이름이 들어 있습니다. Claude나 다른 곳에 올리지 말고 이 컴퓨터에만 보관하세요. 내보낼까요?')) return;
+      download(`대응표_${fileTag()}_외부전송금지.csv`, Core.toCSV([['임시번호', '학번', '이름', '반'], ...P.students.map(s => [s.code, s.sid, s.name, s.cls])]));
+    }
+    if (id === 'showMap') $('#mapBox').classList.toggle('hide');
+    if (id === 'impCheck') {
+      const compId = $('#impComp').value;
+      const res = Core.checkImport(P, compId, Core.parseTable($('#impText').value));
+      pending = res.errors.length ? null : { compId, updates: res.updates };
+      const changed = res.updates.filter(u => u.before !== '' && u.before !== u.score);
+      $('#impOut').innerHTML = res.errors.length
+        ? `<div class="box err"><b>반영할 수 없습니다. 걸린 항목 ${res.errors.length}개</b><br>${res.errors.slice(0, 30).map(esc).join('<br>')}</div>`
+        : `<div class="box ok"><b>검사 통과: ${res.updates.length}명 연결됨.</b>
+            ${res.missing.length ? `<br><span style="color:var(--warn)">파일에 없는 학생 ${res.missing.length}명: ${res.missing.slice(0, 20).join(', ')}${res.missing.length > 20 ? ' …' : ''} (이 학생들의 점수는 그대로 둡니다)</span>` : '<br>명단의 모든 학생이 파일에 있습니다.'}
+            ${changed.length ? `<br><span style="color:var(--bad)">이미 점수가 있는데 다른 값으로 바뀌는 학생 ${changed.length}명</span>` : ''}
+            <div class="row"><button class="b p" id="impApply">반영</button></div></div>
+           <div class="scroll" style="max-height:40vh"><table><thead><tr><th>임시 번호</th><th>학번</th><th>이름</th><th>지금 점수</th><th>새 점수</th></tr></thead><tbody>
+           ${res.updates.map(u => `<tr><td>${u.code}</td><td>${esc(u.sid)}</td><td>${esc(u.name)}</td><td>${esc(u.before)}</td><td>${esc(u.score)}</td></tr>`).join('')}</tbody></table></div>`;
+    }
+    if (id === 'impApply' && pending) {
+      for (const u of pending.updates) { const s = P.students.find(x => x.sid === u.sid); (s.scores ||= {})[pending.compId] = u.score; }
+      const n = pending.updates.length; pending = null; save();
+      $('#impOut').innerHTML = `<div class="box ok"><b>${n}명의 점수를 반영했습니다.</b> ③ 점수 입력에서 확인할 수 있습니다.</div>`;
+    }
+  };
+};
+
+// ⑥ 저장·불러오기
+VIEW.file = () => {
+  $('#main').oninput = $('#main').onchange = null;
+  $('#main').innerHTML = `
+    <h2>저장·불러오기</h2>
+    <p class="help">입력한 내용은 이 브라우저에 자동 저장되지만, 브라우저 기록을 지우면 사라질 수 있습니다. 작업이 끝나면 <b>저장 파일</b>로 내보내 보관하세요. 저장 파일에는 학번과 이름이 들어 있으므로 외부에 올리지 마세요.</p>
+    <div class="row"><button class="b p" id="expAll">저장 파일 내보내기</button>
+      <label class="b">저장 파일 불러오기 <input type="file" id="impAll" accept=".json" class="hide"></label>
+      <button class="b d" id="reset">모두 지우고 새로 시작</button></div>
+    <div id="fileMsg"></div>`;
+  $('#impAll').onchange = async e => {
+    const f = e.target.files[0]; if (!f) return;
+    try {
+      const d = JSON.parse(await readText(f));
+      if (d.version !== 1 || !Array.isArray(d.components) || !Array.isArray(d.students)) throw new Error('형식이 다릅니다');
+      if (P.students.length && !confirm(`지금 내용(${P.students.length}명)을 불러온 파일 내용(${d.students.length}명)으로 바꿉니다. 계속할까요?`)) return;
+      P = d; save();
+      $('#fileMsg').innerHTML = `<div class="box ok">불러왔습니다: ${esc(P.subject || '과목 이름 없음')}, ${P.students.length}명</div>`;
+    } catch (err) { $('#fileMsg').innerHTML = `<div class="box err">이 프로그램의 저장 파일이 아닙니다. (${esc(err.message)})</div>`; }
+  };
+  $('#main').onclick = e => {
+    if (e.target.id === 'expAll') download(`교과관리_${fileTag()}_${new Date().toISOString().slice(0, 10)}.json`, JSON.stringify(P, null, 1), 'application/json');
+    if (e.target.id === 'reset') {
+      if (!confirm('입력한 내용이 모두 지워집니다. 저장 파일을 내보냈는지 확인하세요. 지울까요?')) return;
+      P = blank(); save(); go('setup');
+    }
+  };
+};
+
+go('setup');
+</script>
+</body>
+</html>
