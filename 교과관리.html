@@ -1153,7 +1153,7 @@ async function readText(file) {
 }
 const fileTag = () => [P.gradeYear && P.gradeYear + '학년', P.subject].filter(Boolean).join('_') || '과목';
 
-const TABS = [['setup', '① 기초 설정'], ['import', '② 나이스 파일 불러오기'], ['roster', '③ 명단'], ['scores', '④ 점수 입력'], ['result', '⑤ 결과'], ['analysis', '⑥ 분석'], ['prep', '⑦ 수업 준비·지필 출제'], ['perf', '⑧ 수행평가 출제·채점'], ['export', '⑨ 나이스 업로드 파일'], ['pseudo', '⑩ 가명 처리'], ['file', '⑪ 저장·불러오기']];
+const TABS = [['setup', '① 기초 설정'], ['import', '② 나이스 파일 불러오기'], ['roster', '③ 명단'], ['scores', '④ 점수 입력'], ['result', '⑤ 결과'], ['analysis', '⑥ 분석'], ['prep', '⑦ 수업 준비·지필 출제'], ['perf', '⑧ 수행평가 출제·채점'], ['seteuk', '⑨ 세특'], ['export', '⑩ 나이스 업로드 파일'], ['pseudo', '⑪ 가명 처리'], ['file', '⑫ 저장·불러오기']];
 const pad2 = n => String(n).padStart(2, '0');
 const numOf = s => s.num || (/^\d{5}$/.test(s.sid) ? String(+s.sid.slice(3)) : '');
 const findStu = (cls, num) => P.students.find(s => String(+s.cls) === String(+cls) && String(+numOf(s)) === String(+num));
@@ -2701,7 +2701,343 @@ VIEW.prep = () => {
   };
 };
 
-// ⑨ 나이스 업로드 파일
+//<SETEUK> 과목 세특 (6단계). 근거 모으기·가명 자료·지시문·초안 검사·확정·나이스 양식 채우기.
+// 나이스 바이트: 한글 3, 영문·숫자·공백·기호 1, 줄바꿈 2.
+const neisBytes = s => { let b = 0; for (const ch of String(s ?? '').replace(/\r/g, '')) b += ch === '\n' ? 2 : new TextEncoder().encode(ch).length; return b; };
+const SETEUK_ROLES = [
+  ['세특 예시', '선생님이 전에 쓴 세특(문체·구성·분량의 기준, 그대로 베끼지 않음)'],
+  ['학생 활동 자료', '학생 활동 기록(활동지, 토론 기록 등). 이름·학번은 가리고 넣으세요', /활동|토론|보고서|기록/],
+  ['교육과정·성취기준', '성취기준 문구', /교육과정|성취기준/],
+];
+// 기재 금지·주의 표현. [정규식, 이유, 오류인지]
+const SETEUK_BAN = [
+  [/[가-힣A-Za-z]{2,}(대학교|대학원)|서울대|연세대|고려대|카이스트|KAIST|포스텍|POSTECH|하버드|스탠퍼드|\bMIT\b/, '대학명은 쓸 수 없습니다', true],
+  [/토익|TOEIC|토플|TOEFL|텝스|TEPS|HSK|JLPT|자격증/, '공인 어학 시험·자격증은 쓸 수 없습니다', true],
+  [/논문|학회|특허/, '논문·학회·특허는 쓸 수 없습니다', true],
+  [/교외|공모전|올림피아드|대회에서|수상/, '대회·수상 실적은 세특에 쓰지 않습니다', true],
+  [/어머니|아버지|부모님|부모의/, '부모 관련 내용(직업 등)은 쓸 수 없습니다', false],
+  [/해외|어학연수/, '해외 활동은 쓸 수 없습니다', false],
+  [/○○○|#####/, '가림 표시가 그대로 남아 있습니다', true],
+  [/\d+(\.\d+)?\s*점(?![검화선유])|[A-H]\s*등급|감점/, '점수·등급·감점은 세특에 쓰지 않습니다', false],
+  [/탁월|뛰어난|매우 우수|역량|심층적|다각도|종합적으로|체계적으로/, 'AI가 쓴 티가 나는 과장 표현입니다', false],
+];
+
+function seteukState() {
+  P.seteuk ||= {};
+  const S = P.seteuk;
+  S.cfg ||= { limit: '1500', classes: [], perf: null, note: '', refs: [] };
+  S.memo ||= {}; S.drafts ||= {}; S.final ||= {};
+  return S;
+}
+const seteukUI = { st: {}, msg: '', loaded: null, ok: {}, cls: '' };
+function seteukTargets(cfg) {
+  const sel = (cfg.classes || []).map(String);
+  return P.students.filter(s => !Object.values(s.scores || {}).some(v => Core.classify(String(v)) === 'removed') && (!sel.length || sel.includes(String(+s.cls))))
+    .sort((a, b) => (+a.cls - +b.cls) || (+numOf(a) - +numOf(b)));
+}
+const seteukPerfComps = cfg => P.components.filter(c => c.kind === '수행' && Object.keys(P.perf?.[c.id]?.confirmed || {}).length && (cfg.perf == null || cfg.perf.includes(c.id)));
+// 성 빼고 부르는 경우(서연이가)도 가린다
+const maskAll = t => Perf.mask(t, [...new Set(P.students.flatMap(s => s.name && s.name.length >= 3 ? [s.name, s.name.slice(1)] : [s.name]).filter(n => n && n.length >= 2))].sort((a, b) => b.length - a.length), [...new Set(P.students.flatMap(s => [s.sid, s.pid]).filter(Boolean))]);
+
+// 학생별 근거 묶음. id는 Claude가 근거 칸에 그대로 적는 이름.
+function seteukEvidence(s, cfg, S, subFiles) {
+  const ev = [];
+  for (const c of seteukPerfComps(cfg)) {
+    const r = P.perf[c.id].confirmed[s.sid]; if (!r) continue;
+    const L = [];
+    if (r.band) L.push(`- 수준: ${r.band}`);
+    if (r.reason) L.push(`- 채점 기록: ${maskAll(r.reason)}`);
+    if (r.tip) L.push(`- 보완하면 좋을 점: ${maskAll(r.tip)}`);
+    if (r.note) L.push(`- 교사 메모: ${maskAll(r.note)}`);
+    if (subFiles.includes(c.id)) L.push(`- 제출물: 제출물_${c.name}.md 의 ${s.code} 부분`);
+    if (L.length) ev.push({ id: `수행:${c.name}`, text: L.join('\n') });
+  }
+  const m = (S.memo[s.sid] || '').trim();
+  if (m) ev.push({ id: '관찰', text: maskAll(m) });
+  return ev;
+}
+
+function seteukInstructions(cfg, S) {
+  const lim = Number(cfg.limit) || 1500, chars = Math.floor(lim / 3);
+  const units = (P.lessons?.units || []).filter(u => u.info?.length);
+  const L = [`# 과목 세특 작성 지시: ${[P.year && P.year + '학년도', P.semester && P.semester + '학기', P.gradeYear && P.gradeYear + '학년', P.subject].filter(Boolean).join(' ')}`, '', '이 파일은 교과 관리 프로그램이 만들었다. 아래 순서대로 한다. 프로그램이 결과를 검사하므로 파일 이름과 형식을 그대로 지킨다.', ''];
+  L.push('## 자료', '');
+  L.push('- 세특대상.csv: 세특을 쓸 학생의 임시번호와 쓸 수 있는 근거 이름. 이름과 학번은 지웠다.');
+  L.push('- 근거.md: 학생별 근거(수행평가 채점 기록, 교사 관찰 메모). "## 임시번호" 아래 "### 근거 이름"으로 나뉘어 있다.');
+  if (seteukPerfComps(cfg).length) L.push('- 제출물_<평가>.md: 수행평가 제출물(보고서 등) 원문. 임시번호로 찾는다(있는 평가만).');
+  if ((cfg.refs || []).length) L.push(...Refs.md(cfg, SETEUK_ROLES).map(x => x.replace(/^- /, '- 참고 자료: ')));
+  if (units.length) { L.push('- 이 과목 수업에서 다룬 성취기준:'); for (const u of units) L.push(`  - ${u.name}: ${[...new Set(u.info.map(x => x.std).filter(Boolean))].join(', ')}`); }
+  if ((cfg.note || '').trim()) L.push(`- 교사 메모: ${cfg.note.trim().replace(/\n/g, ' / ')}`);
+  L.push('');
+  L.push('## 반드시 지킬 것', '');
+  L.push('1. 근거에 있는 내용만 쓴다. 근거에 없는 활동, 성취, 수치, 태도는 지어내지 않는다. 확인이 안 되는 내용은 쓰지 않고 "확인 필요" 칸에 적는다.');
+  L.push('2. 세특 문장마다 어느 근거에서 왔는지 "근거" 칸에 근거 이름으로 적는다(예: 수행:탐구 보고서; 관찰). 세특대상.csv에 그 학생의 근거로 적힌 이름만 쓸 수 있다.');
+  L.push('3. 근거가 없는 학생은 세특 칸을 비우고 "확인 필요"에 "근거 없음"이라고 적는다.');
+  L.push('4. 기재 금지: 대학명·기관명·상호명·강사명·인명(과학자 이름은 법칙명으로만), 교외 대회·수상, 논문·학회·특허, 공인 어학 시험·자격증, 부모의 직업 등 신상, 해외 활동. 점수·등급·감점 사유도 쓰지 않는다.');
+  L.push('5. 학생 이름, 학번, 임시번호를 세특에 쓰지 않는다.');
+  L.push('');
+  L.push('## 분량', '');
+  L.push(`- 나이스 ${lim.toLocaleString()}바이트 이내(한글 3바이트, 영문·숫자·공백·기호 1바이트, 줄바꿈 2바이트). 한글 기준 공백 포함 약 ${Math.round(chars * 0.8)}~${Math.round(chars * 0.96)}자로 쓰고 ${chars}자를 넘기지 않는다.`);
+  L.push('- 한 문단으로 쓴다. 줄을 바꾸지 않는다.');
+  L.push('');
+  L.push('## 구성과 문체', '');
+  L.push('- 구성(한 문단): 탐구 동기(수업에서 배운 개념이나 의문에서 출발) → 교과 개념을 어떻게 적용했는지 구체적으로(사용한 식, 구분한 개념, 비교한 사례) → 학생이 계산·분석한 수치나 핵심 결과(있으면 반드시) → 태도와 성장(오개념을 바로잡은 과정, 예상과 다른 결과의 해석, 후속 탐구).');
+  L.push('- 토론 활동이 근거에 있으면 토론 주제와 학생의 입장·근거를 한두 문장 넣는다.');
+  L.push('- 끝맺음은 "~함", "~임", "~보임", "~설명함", "~밝힘". 마지막 문장도 마침표로 끝낸다.');
+  L.push('- "학생은", "이 학생은"으로 시작하지 않는다. 주어 없이 활동으로 시작한다.');
+  L.push('- 학생마다 첫 문장과 마지막 문장의 구조를 다르게 한다. 모든 학생이 "~에 흥미를 느껴"로 시작하지 않게 한다. 같은 문장을 두 학생에게 쓰지 않는다.');
+  L.push('- "매우 우수한", "탁월한", "뛰어난 역량", "체계적으로", "심층적으로" 같은 과장 표현 대신 무엇을 했는지로 보여 준다. 영어 약어는 꼭 필요한 과학 용어만.');
+  L.push('- 점수가 낮은 학생도 실제로 한 활동을 중심으로 담담하게 쓴다. 감점 사유는 세특에 쓰지 않는다.');
+  if ((cfg.refs || []).some(r => r.role === '세특 예시')) L.push('- "세특 예시" 자료의 말투·구성·분량을 기준으로 삼되, 문장을 베끼지 않는다.');
+  L.push('');
+  L.push('## 결과 파일', '');
+  L.push('세특결과.csv (UTF-8, 1행 머리글):', '', '   임시번호,세특,근거,확인 필요', '');
+  L.push('- 세특대상.csv의 모든 학생을 한 줄씩. 쉼표가 들어간 칸은 큰따옴표로 감싼다.');
+  L.push('- 다 쓴 뒤 학생마다 바이트를 세어 넘는 것은 줄이고, 학생 사이에 같은 문장이나 같은 시작 문장이 없는지 다시 본다.');
+  L.push('- 다 되면 교사에게 "프로그램에서 결과 불러오기를 누르세요"라고 알린다. 프로그램이 세특검사.txt를 남기면 그대로 고친다.');
+  L.push('');
+  return L.join('\n');
+}
+
+function checkSeteuk(text, cfg, S) {
+  const errors = [], warns = [], rows = [];
+  const t = Core.parseTable(String(text).replace(/^\ufeff/, ''));
+  if (!t.length) return { errors: ['세특결과가 비어 있습니다.'], warns, rows };
+  const head = t[0].map(h => String(h).replace(/\s+/g, ''));
+  const ci = n => head.indexOf(n);
+  for (const n of ['임시번호', '세특', '근거']) if (ci(n) < 0) errors.push(`"${n}" 칸이 없습니다. 머리글: 임시번호,세특,근거,확인 필요`);
+  if (errors.length) return { errors, warns, rows };
+  const g = (r, n) => ci(n) >= 0 ? String(r[ci(n)] ?? '') : '';
+  const tg = seteukTargets(cfg), byCode = new Map(tg.map(s => [s.code, s])), lim = Number(cfg.limit) || 1500;
+  const seen = new Set(), subs = seteukUI.subFiles || [];
+  const names = [...new Set(P.students.map(s => s.name).filter(n => n && n.length >= 2))], ids =P.students.flatMap(s => [s.sid, s.pid, s.code]).filter(Boolean);
+  t.slice(1).forEach((r, i) => {
+    if (r.every(v => String(v).trim() === '')) return;
+    const at = `${i + 2}행`, code = g(r, '임시번호').trim(), s = byCode.get(code);
+    const x = { code, text: g(r, '세특').replace(/\r/g, '').trim(), src: g(r, '근거').trim(), need: g(r, '확인필요').trim(), flags: [] };
+    if (!s) { errors.push(`${at}: 임시번호 "${code}"는 세특 대상이 아닙니다.`); return; }
+    if (seen.has(code)) { errors.push(`${at}: ${code}이(가) 두 번 있습니다.`); return; }
+    seen.add(code); x.sid = s.sid;
+    const W = `${at} ${code}`;
+    const avail = seteukEvidence(s, cfg, S, subs).map(e => e.id);
+    if (!x.text) { (x.need ? warns : errors).push(`${W}: 세특이 비어 있습니다${x.need ? ` (확인 필요: ${x.need})` : '. 근거가 없으면 "확인 필요"에 이유를 적게 하세요'}.`); x.flags.push('세특 없음'); rows.push(x); return; }
+    const b = neisBytes(x.text); x.bytes = b;
+    if (b > lim) errors.push(`${W}: ${b.toLocaleString()}바이트로 ${lim.toLocaleString()}바이트를 넘습니다.`);
+    if (/\n/.test(x.text)) { warns.push(`${W}: 줄바꿈이 있습니다(한 문단으로 쓰는 것이 원칙, 줄바꿈 하나에 2바이트).`); x.flags.push('줄바꿈'); }
+    if (/[\u{10000}-\u{10FFFF}]|[\u0000-\u0009\u000B-\u001F]/u.test(x.text)) errors.push(`${W}: 나이스에 넣을 수 없는 글자(이모지·제어 문자)가 있습니다.`);
+    for (const n of names) if (x.text.includes(n)) errors.push(`${W}: 학생 이름(${n})이 들어 있습니다.`);
+    for (const d of ids) if (d.length >= 5 && x.text.includes(d)) errors.push(`${W}: 학번·개인번호·임시번호(${d})가 들어 있습니다.`);
+    for (const [re, why, isErr] of SETEUK_BAN) { const m = x.text.match(re); if (m) { (isErr ? errors : warns).push(`${W}: "${m[0]}" — ${why}.`); if (!isErr) x.flags.push(why); } }
+    if (/^(이\s*)?학생은|^[가-힣]{2,4}(은|는)\s/.test(x.text)) { warns.push(`${W}: "학생은"처럼 주어로 시작합니다.`); x.flags.push('주어로 시작'); }
+    if (!/[.]$/.test(x.text)) { warns.push(`${W}: 마침표로 끝나지 않습니다.`); x.flags.push('마침표 없음'); }
+    const eng = (x.text.match(/[A-Za-z]/g) || []).length; if (eng > x.text.length * 0.05) { warns.push(`${W}: 영어가 많습니다(${eng}자).`); x.flags.push('영어 많음'); }
+    const cited = x.src.split(/[;,；]/).map(v => v.trim()).filter(Boolean);
+    if (!cited.length) errors.push(`${W}: 근거 칸이 비어 있습니다.`);
+    for (const c of cited) if (!avail.includes(c)) errors.push(`${W}: 근거 "${c}"은(는) 이 학생에게 준 근거가 아닙니다(있는 근거: ${avail.join(', ') || '없음'}).`);
+    if (x.need) x.flags.push('Claude 확인 필요: ' + x.need);
+    rows.push(x);
+  });
+  for (const s of tg) if (!seen.has(s.code)) errors.push(`${s.code}(${clsNum(s)}) 학생이 결과에 없습니다.`);
+  // 학생 사이 같은 문장, 같은 시작
+  const sent = new Map(), first = new Map();
+  for (const x of rows) if (x.text) {
+    for (const z of x.text.split(/(?<=[.])\s+/).map(v => v.trim()).filter(v => v.length >= 20)) (sent.get(z) || sent.set(z, []).get(z)).push(x.code);
+    const f = x.text.slice(0, 12); (first.get(f) || first.set(f, []).get(f)).push(x.code);
+  }
+  for (const [z, cs] of sent) if (new Set(cs).size > 1) { warns.push(`같은 문장을 ${new Set(cs).size}명이 씀(${[...new Set(cs)].join(', ')}): "${z.slice(0, 40)}…"`); for (const x of rows) if (cs.includes(x.code)) x.flags.push('다른 학생과 같은 문장'); }
+  for (const [f, cs] of first) if (cs.length >= 3) warns.push(`첫머리 "${f}…"가 ${cs.length}명에게 같음(${cs.slice(0, 8).join(', ')}).`);
+  return { errors, warns, rows };
+}
+
+VIEW.seteuk = () => {
+  const S = seteukState(), cfg = S.cfg, st = seteukUI.st;
+  const perfAll = P.components.filter(c => c.kind === '수행');
+  const tg = seteukTargets(cfg);
+  const classes = [...new Set(P.students.map(s => String(+s.cls)).filter(c => c !== 'NaN'))].sort((a, b) => a - b);
+  const lim = Number(cfg.limit) || 1500;
+  const memoCls = seteukUI.cls || classes[0] || '';
+  const memoList = tg.filter(s => String(+s.cls) === memoCls);
+  const evCount = tg.filter(s => seteukEvidence(s, cfg, S, []).length).length;
+  const L = seteukUI.loaded;
+  const fin = Object.keys(S.final).length;
+  $('#main').innerHTML = `<h2>과목 세특 <span class="tag">교사 확인용</span></h2>
+    <p class="help">세특 초안은 Claude 앱이 근거(수행평가 채점 기록, 제출물, 선생님 관찰 메모) 안에서만 씁니다. 이 화면은 근거를 이름·학번 없이 넘기고, 돌아온 초안을 검사(바이트, 기재 금지 표현, 학생 간 같은 문장, 근거 대조)한 뒤 확정해 나이스 세특 양식에 채웁니다.</p>
+    <div class="card"><h3>① 설정</h3>
+      <div class="row"><label>바이트 제한 <input type="text" data-sc="limit" value="${esc(cfg.limit)}" style="width:70px"></label><span class="muted">한글 약 ${Math.floor(lim / 3)}자</span>
+        <label style="margin-left:14px">대상 반(비우면 전체) <input type="text" data-sc="classes" value="${esc((cfg.classes || []).join(','))}" style="width:120px" placeholder="예: 1,2,3"></label></div>
+      <div class="row"><span>근거로 쓸 수행평가</span>${perfAll.length ? perfAll.map(c => { const n = Object.keys(P.perf?.[c.id]?.confirmed || {}).length; return `<label><input type="checkbox" data-sperf="${c.id}" ${n && (cfg.perf == null || cfg.perf.includes(c.id)) ? 'checked' : ''} ${n ? '' : 'disabled'}> ${esc(c.name)} (확정 ${n}명)</label>`; }).join('') : '<span class="muted">수행평가 없음</span>'}</div>
+      <div class="row"><label style="flex:1">교사 메모(선택, 모든 학생 공통) <textarea data-sc="note" style="width:100%;min-height:36px" placeholder="예: 2학기 주제는 열역학, 토론 주제는 원자력 발전">${esc(cfg.note || '')}</textarea></label></div>
+      <div class="box ${evCount === tg.length ? 'ok' : 'warn'}">대상 ${tg.length}명 중 근거가 있는 학생 ${evCount}명.${evCount < tg.length ? ' 근거가 없는 학생은 아래 관찰 메모를 적거나 수행평가를 확정하세요.' : ''}</div>
+    </div>
+    <div class="card"><h3>② 학생별 관찰 메모 <span class="muted" style="font-weight:normal">— 수업 중 본 것을 짧게. 이름은 자동으로 가려서 넘깁니다</span></h3>
+      <div class="row"><label>반 <select id="sCls">${classes.map(c => `<option ${c === memoCls ? 'selected' : ''}>${c}</option>`).join('')}</select></label></div>
+      <div class="scroll" style="max-height:45vh"><table><thead><tr><th>반/번호</th><th>이름</th><th>수행 근거</th><th>관찰 메모</th></tr></thead><tbody>
+      ${memoList.map(s => `<tr><td>${esc(clsNum(s))}</td><td>${esc(s.name)}</td><td class="l">${seteukPerfComps(cfg).filter(c => P.perf[c.id].confirmed[s.sid]).map(c => esc(c.name)).join(', ') || '<span style="color:var(--bad)">없음</span>'}</td><td><textarea data-memo="${esc(s.sid)}" style="width:420px;min-height:34px">${esc(S.memo[s.sid] || '')}</textarea></td></tr>`).join('')}
+      </tbody></table></div>
+    </div>
+    <div class="card"><h3>③ 참고 자료(선택)와 작업 자료</h3>
+      <div class="muted pFolder">작업 폴더 확인 중…</div>
+      ${Refs.html(cfg, st, SETEUK_ROLES, '').replace(/<div class="box warn">참고 자료가 없으면[^<]*<\/div>/, '<p class="help">참고 자료는 없어도 됩니다. 전에 쓴 세특 예시를 넣으면 문체를 맞춥니다.</p>')}
+      <div class="row"><button class="b p" id="sMake">세특 작업 자료 만들기</button></div>
+      <div id="sSay">${seteukUI.say || ''}</div>
+    </div>
+    <div class="card"><h3>④ 초안 불러오기</h3>
+      <div class="row"><button class="b p" id="sLoad">작업 폴더에서 불러오기</button><span class="muted">또는</span><input type="file" id="sFile" accept=".csv"></div>
+      <div>${seteukUI.msg || ''}</div>
+    </div>
+    ${L ? `<div class="card"><h3>⑤ 확인하고 확정</h3>
+      <p class="help">고칠 곳은 바로 고치면 됩니다(바이트는 바로 다시 셉니다). 노란 줄은 확인 칸을 체크해야 확정됩니다.</p>
+      <div class="scroll" style="max-height:65vh"><table><thead><tr><th>확인</th><th>반/번호</th><th>이름</th><th>세특</th><th>바이트</th><th>근거</th><th>확인할 것</th></tr></thead><tbody>
+      ${L.rows.map((x, i) => { const s = P.students.find(y => y.sid === x.sid); const need = x.flags.length > 0; return `<tr ${need ? 'style="background:#fff7d6"' : ''}><td>${need ? `<input type="checkbox" data-sok="${i}" ${seteukUI.ok[i] ? 'checked' : ''}>` : '✔'}</td><td>${esc(s ? clsNum(s) : '')}</td><td>${esc(s?.name || '')}</td>
+        <td><textarea data-stext="${i}" style="width:520px;min-height:110px;line-height:1.5">${esc(x.text)}</textarea></td><td class="sb${i}" style="${neisBytes(x.text) > lim ? 'color:var(--bad);font-weight:bold' : ''}">${neisBytes(x.text).toLocaleString()}</td><td class="l">${esc(x.src)}</td><td class="flag">${x.flags.map(esc).join('<br>')}</td></tr>`; }).join('')}
+      </tbody></table></div>
+      <div class="row"><button class="b p" id="sConfirm">확정</button></div>
+    </div>` : ''}
+    <div class="card"><h3>⑥ 나이스 세특 양식 채우기</h3>
+      <p class="help">확정한 세특 ${fin}명. 나이스에서 내려받은 과목 세특 양식(반마다 하나)을 고르면 "세부능력 및 특기사항" 칸만 채운 파일을 만들고, 다시 읽어 대조한 뒤 내려받습니다. ⑩ 나이스 업로드 파일에서도 할 수 있습니다.</p>
+      <div class="row"><input type="file" id="sNeis" accept=".xlsx" multiple></div><div id="sNeisOut"></div>
+    </div>`;
+
+  (async () => {
+    const box = document.querySelector('.pFolder'); if (!box) return;
+    if (!WorkDir.supported && !WorkDir.override) { box.innerHTML = '이 브라우저는 작업 폴더를 쓸 수 없습니다(크롬·엣지·웨일 권장).'; return; }
+    const h = await WorkDir.saved();
+    box.innerHTML = h ? `작업 폴더: <b>${esc(h.name)}</b> › ${esc(WorkDir.folderName(SETEUK_FOLDER))} <button class="b" id="sPick">바꾸기</button>` : '<span style="color:var(--bad)">작업 폴더가 정해지지 않았습니다.</span> <button class="b p" id="sPick">작업 폴더 정하기</button>';
+  })();
+  const rerender = () => { const y = window.scrollY; VIEW.seteuk(); window.scrollTo(0, y); };
+  const load = (text, dir) => {
+    const res = checkSeteuk(text, cfg, S);
+    const rep = res.errors.length ? `세특 검사: 고칠 것 ${res.errors.length}개\n\n${res.errors.join('\n')}\n${res.warns.length ? `\n확인할 것\n${res.warns.join('\n')}\n` : ''}` : `세특 검사: 이상 없음 (${res.rows.length}명)\n${res.warns.length ? `\n확인할 것\n${res.warns.join('\n')}\n` : ''}`;
+    if (dir) WorkDir.write(dir, '세특검사.txt', '\ufeff' + rep.replace(/\n/g, '\r\n')).catch(() => {});
+    seteukUI.ok = {};
+    if (res.errors.length) { seteukUI.loaded = null; seteukUI.msg = `<div class="box err"><b>불러오지 않았습니다. 고칠 것 ${res.errors.length}개</b>${dir ? ' (작업 폴더의 세특검사.txt에도 적었습니다. Claude에게 "세특검사 보고 고쳐 줘"라고 하세요.)' : ''}<br>${res.errors.slice(0, 30).map(esc).join('<br>')}${res.errors.length > 30 ? `<br>… 외 ${res.errors.length - 30}개` : ''}</div>`; return; }
+    // 이미 확정한 세특(선생님이 고친 것 포함)을 덮어쓰지 않도록 다르면 노란 줄로
+    for (const x of res.rows) { const f = S.final[x.sid]; if (f && x.text && f.text !== x.text) x.flags.push(`이미 확정한 세특과 다름${f.edited ? '(선생님이 고친 것)' : ''}. 확정하면 새 내용으로 바뀜`); }
+    seteukUI.loaded = res;
+    seteukUI.msg = `<div class="box ok"><b>검사 통과.</b> ${res.rows.length}명. 아래에서 읽어 보고 확정하세요.</div>${res.warns.length ? `<div class="box warn"><b>확인할 것</b><br>${res.warns.slice(0, 30).map(esc).join('<br>')}</div>` : ''}`;
+  };
+  $('#main').oninput = e => {
+    const t = e.target;
+    if (t.dataset.stext != null) { const b = neisBytes(t.value), c = document.querySelector('.sb' + t.dataset.stext); c.textContent = b.toLocaleString(); c.style.color = b > lim ? 'var(--bad)' : ''; c.style.fontWeight = b > lim ? 'bold' : ''; }
+  };
+  $('#main').onchange = async e => {
+    const t = e.target;
+    try {
+      if (Refs.onChange(t, cfg, st, SETEUK_ROLES)) return t.id === 'refIn' ? rerender() : undefined;
+      if (t.dataset.sc) { cfg[t.dataset.sc] = t.dataset.sc === 'classes' ? t.value.split(/[,\s]+/).map(v => v.trim()).filter(Boolean).map(v => String(+v)) : t.dataset.sc === 'note' ? t.value : t.value.trim(); save(); return rerender(); }
+      if (t.dataset.sperf) { const ids = perfAll.filter(c => Object.keys(P.perf?.[c.id]?.confirmed || {}).length).map(c => c.id); cfg.perf ||= ids.slice(); cfg.perf = t.checked ? [...new Set([...cfg.perf, t.dataset.sperf])] : cfg.perf.filter(x => x !== t.dataset.sperf); save(); return rerender(); }
+      if (t.id === 'sCls') { seteukUI.cls = t.value; return rerender(); }
+      if (t.dataset.memo) { if (t.value.trim()) S.memo[t.dataset.memo] = t.value; else delete S.memo[t.dataset.memo]; save(); return; }
+      if (t.dataset.stext != null) { seteukUI.loaded.rows[+t.dataset.stext].text = t.value.replace(/\r/g, '').trim(); seteukUI.loaded.rows[+t.dataset.stext].edited = true; return; }
+      if (t.dataset.sok != null) { seteukUI.ok[+t.dataset.sok] = t.checked; return; }
+      if (t.id === 'sFile' && t.files[0]) { load(await readText(t.files[0]), null); return rerender(); }
+      if (t.id === 'sNeis' && t.files.length) { const out = []; for (const f of t.files) out.push(await makeSeteukUpload(f)); t.value = ''; $('#sNeisOut').innerHTML = out.join(''); return; }
+    } catch (err) { alert(err.message); }
+  };
+  $('#main').onclick = async e => {
+    const t = e.target;
+    try {
+      if (t.id === 'sPick') { await WorkDir.pick(); return rerender(); }
+      if (t.dataset.copysay) { navigator.clipboard?.writeText(t.parentElement.querySelector('.sayText').textContent); t.textContent = '복사했습니다'; return; }
+      if (Refs.onClick(t, cfg, st)) return rerender();
+      if (t.id === 'sMake') {
+        if (!tg.length) throw new Error('세특 대상 학생이 없습니다. 명단과 대상 반을 확인하세요.');
+        if (!evCount) throw new Error('근거가 있는 학생이 없습니다. 수행평가를 확정하거나 관찰 메모를 적으세요.');
+        const lost = (cfg.refs || []).filter(r => !r.saved && !st.refFiles?.[r.name]);
+        if (lost.length) throw new Error(`다시 골라야 하는 참고 자료가 있습니다: ${lost.map(r => r.name).join(', ')}`);
+        if (tg.some(s => !s.code)) { Core.assignCodes(P.students, () => crypto.getRandomValues(new Uint32Array(1))[0] / 4294967296); save(); }
+        // 수행평가 작업 폴더의 제출물_가명.md를 함께 넘긴다(임시번호가 같음)
+        const files = {}, subs = [];
+        if (WorkDir.override || (WorkDir.supported && await WorkDir.saved())) {
+          for (const c of seteukPerfComps(cfg)) {
+            try { const d = await WorkDir.sub(c); if ((await WorkDir.list(d)).includes('제출물_가명.md')) { files[`제출물_${c.name}.md`] = await (await WorkDir.read(d, '제출물_가명.md')).text(); subs.push(c.id); } } catch (e2) {}
+          }
+        }
+        seteukUI.subFiles = subs;
+        const ev = tg.map(s => ({ s, e: seteukEvidence(s, cfg, S, subs) }));
+        files['세특대상.csv'] = '\ufeff' + Core.toCSV([['임시번호', '근거'], ...ev.map(({ s, e }) => [s.code, e.map(x => x.id).join('; ') || '없음']).sort((a, b) => a[0].localeCompare(b[0]))]);
+        files['근거.md'] = ['# 학생별 근거 (이름·학번을 지우고 임시번호를 붙였음)', '', ...ev.slice().sort((a, b) => a.s.code.localeCompare(b.s.code)).flatMap(({ s, e }) => [`## ${s.code}`, '', ...(e.length ? e.flatMap(x => [`### ${x.id}`, '', x.text, '']) : ['(근거 없음)', ''])])].join('\n');
+        files['세특지시.md'] = seteukInstructions(cfg, S);
+        const leak = Object.entries(files).flatMap(([n, v]) => P.students.filter(s => s.name && s.name.length >= 2 && v.includes(s.name)).map(s => `${n}: ${s.name}`));
+        if (leak.length) throw new Error('넘길 자료에 학생 이름이 남아 있어 멈췄습니다: ' + leak.slice(0, 5).join(', '));
+        seteukUI.say = await sendWork(SETEUK_FOLDER, files, cfg, st, '세특지시.md', (cfg.refs || []).length > 0);
+        if (subs.length) seteukUI.say = seteukUI.say.replace('</div>', `<br>수행평가 제출물 ${subs.length}개(${seteukPerfComps(cfg).filter(c => subs.includes(c.id)).map(c => esc(c.name)).join(', ')})도 함께 넘겼습니다.</div>`);
+        return rerender();
+      }
+      if (t.id === 'sLoad') {
+        const dir = await WorkDir.sub(SETEUK_FOLDER);
+        if (!(await WorkDir.list(dir)).includes('세특결과.csv')) { seteukUI.msg = '<div class="box warn">작업 폴더에 세특결과.csv가 아직 없습니다.</div>'; return rerender(); }
+        load(await (await WorkDir.read(dir, '세특결과.csv')).text(), dir); return rerender();
+      }
+      if (t.id === 'sConfirm' && seteukUI.loaded) {
+        let n = 0, skip = 0; const over = [];
+        seteukUI.loaded.rows.forEach((x, i) => {
+          if (!x.text) return;
+          if (x.flags.length && !seteukUI.ok[i]) { skip++; return; }
+          if (neisBytes(x.text) > lim) { over.push(x.code); return; }
+          S.final[x.sid] = { text: x.text, src: x.src, edited: !!x.edited, at: new Date().toLocaleString('ko-KR') }; n++;
+        });
+        save();
+        seteukUI.msg = `<div class="box ${over.length ? 'warn' : 'ok'}">${n}명을 확정했습니다.${skip ? ` 확인 칸을 체크하지 않은 ${skip}명은 남겨 두었습니다.` : ''}${over.length ? ` 바이트를 넘는 ${over.length}명(${over.join(', ')})은 확정하지 않았습니다.` : ''}</div>`;
+        return rerender();
+      }
+    } catch (err) { if (err.name === 'AbortError') return; alert(err.message); }
+  };
+};
+const SETEUK_FOLDER = { name: '세특' };
+
+// 나이스 과목 세특 양식(J열)에 확정한 세특을 채운다.
+async function makeSeteukUpload(file) {
+  const card = body => `<div class="card"><h3>${esc(file.name)}</h3>${body}</div>`;
+  try {
+    const o = await Nais.open(file);
+    if (o.kind !== 'seteuk') throw new Error('나이스 과목 세특 양식이 아닙니다(1행 A=학년도, J=세부능력 및 특기사항).');
+    const sh = o.sheet, S = seteukState(), lim = Number(S.cfg.limit) || 1500, errors = [], warns = [], expect = [];
+    let filled = 0, total = 0;
+    for (let r = 2; r <= sh.maxRow; r++) {
+      const cn = Nais.clean(sh.at(r, 7)); const m = /^(\d+)\/(\d+)$/.exec(cn); if (!m) continue;
+      total++;
+      const yr = sh.text(r, 1), sem = sh.text(r, 2), subj = sh.text(r, 5), pid = sh.text(r, 4), stat = Nais.clean(sh.at(r, 9)), old = sh.text(r, 10);
+      const key = `${m[1]}/${m[2]}`;
+      if (total === 1) {
+        if (P.year && yr && yr !== P.year) errors.push(`양식의 학년도(${yr})가 기초 설정(${P.year})과 다릅니다.`);
+        if (P.semester && sem && sem !== P.semester) errors.push(`양식의 학기(${sem})가 기초 설정(${P.semester})과 다릅니다.`);
+        if (P.subject && subj && Nais.normSubj(subj) !== Nais.normSubj(P.subject)) errors.push(`양식의 과목(${subj})이 기초 설정(${P.subject})과 다릅니다.`);
+      }
+      let s = pid ? P.students.find(x => x.pid === pid) : null;
+      const byNum = findStu(m[1], m[2]);
+      if (!s) s = byNum;
+      else if (byNum && byNum !== s) errors.push(`${key}: 개인번호 ${pid}의 학생이 이 프로그램에서는 ${clsNum(s)}입니다.`);
+      if (!s) { if (stat && stat !== '재학') warns.push(`${key}: ${stat} 학생이며 명단에 없어 그대로 둡니다.`); else errors.push(`${key}: 이 프로그램 명단에 없는 학생입니다.`); continue; }
+      if (s.pid && pid && s.pid !== pid) { errors.push(`${key}: 개인번호가 다릅니다(양식 ${pid}, 프로그램 ${s.pid}).`); continue; }
+      const f = S.final[s.sid];
+      if (stat && stat !== '재학' && stat !== '전입학') { if (f) warns.push(`${key}: ${stat} 학생이라 세특을 넣지 않고 원래 칸을 둡니다.`); continue; }
+      if (!f) { warns.push(`${key}${s.name ? ' ' + s.name : ''}: 확정한 세특이 없어 비워 둡니다${old ? '(원래 있던 내용은 그대로)' : ''}.`); continue; }
+      if (neisBytes(f.text) > lim) { errors.push(`${key}: 세특이 ${neisBytes(f.text)}바이트로 제한을 넘습니다.`); continue; }
+      if (old && old !== f.text) warns.push(`${key}: 양식에 있던 세특을 확정한 세특으로 바꿉니다.`);
+      expect.push({ ref: 'J' + r, value: f.text }); filled++;
+    }
+    if (!total) errors.push('학생 줄을 찾지 못했습니다(G열 반/번호).');
+    if (errors.length) return card(`<div class="box err"><b>파일을 만들지 않았습니다. 걸린 항목 ${errors.length}개</b><br>${errors.slice(0, 20).map(esc).join('<br>')}</div>${warns.length ? `<div class="box warn">${warns.slice(0, 20).map(esc).join('<br>')}</div>` : ''}`);
+    for (const e of expect) sh.set(e.ref, e.value, 's');
+    const blob = await o.book.toBlob();
+    const back = (await Xlsx.Book.open(await blob.arrayBuffer())).sheets[0];
+    const orig = (await Xlsx.Book.open(await file.arrayBuffer())).sheets[0];
+    const done = new Set(expect.map(e => e.ref));
+    let bad = 0, other = 0;
+    for (const e of expect) if (back.val(e.ref) !== e.value) bad++;
+    for (const r of new Set([...orig.cells.keys(), ...back.cells.keys()])) if (!done.has(r) && orig.val(r) !== back.val(r)) other++;
+    if (bad || other) return card(`<div class="box err">만든 파일을 다시 읽어 대조했더니 맞지 않는 칸이 있어 내려받지 않았습니다. (채운 칸 ${bad}개, 나머지 칸 ${other}개)</div>`);
+    const name = file.name.replace(/\.xlsx$/i, '') + '_업로드용.xlsx';
+    window.lastUpload = { name, blob };
+    downloadBlob(name, blob);
+    return card(`<div class="box ok"><b>${esc(name)}</b>을(를) 내려받았습니다.<br>학생 ${total}명 중 ${filled}명의 세특을 채웠고, 다시 읽어 채운 칸은 확정한 세특과 같고 나머지 칸은 원래 양식과 같은 것을 확인했습니다.</div>${warns.length ? `<div class="box warn">${warns.slice(0, 30).map(esc).join('<br>')}</div>` : ''}`);
+  } catch (err) {
+    return card(`<div class="box err">${esc(err.message)}</div>`);
+  }
+}
+
+// ⑩ 나이스 업로드 파일
 VIEW.export = () => {
   $('#main').oninput = $('#main').onchange = $('#main').onclick = null;
   $('#main').innerHTML = `
@@ -2712,7 +3048,14 @@ VIEW.export = () => {
     <div class="row"><input type="file" id="expPerf" accept=".xlsx" multiple></div>
     <div id="expOut"></div>
     <h3>세특</h3>
-    <p class="help">세특 자동 작성 단계에서 추가됩니다.</p>`;
+    <p class="help">나이스에서 내려받은 과목 세특 양식(반마다 하나, 여러 개 가능)을 고르세요. ⑨ 세특에서 확정한 세특(${Object.keys(P.seteuk?.final || {}).length}명)을 "세부능력 및 특기사항" 칸에 채우고, 다시 읽어 대조한 뒤 내려받습니다.</p>
+    <div class="row"><input type="file" id="expSeteuk" accept=".xlsx" multiple></div>
+    <div id="expSeteukOut"></div>`;
+  $('#expSeteuk').onchange = async e => {
+    const out = [];
+    for (const f of e.target.files) out.push(await makeSeteukUpload(f));
+    e.target.value = ''; $('#expSeteukOut').innerHTML = out.join('');
+  };
   $('#expPerf').onchange = async e => {
     const out = [];
     for (const f of e.target.files) out.push(await makePerfUpload(f));
@@ -2765,7 +3108,7 @@ async function makePerfUpload(file) {
   }
 }
 
-// ⑩ 가명 처리
+// ⑪ 가명 처리
 let pending = null;
 VIEW.pseudo = () => {
   $('#main').oninput = $('#main').onchange = null;
