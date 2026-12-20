@@ -30,6 +30,17 @@
   .card { border:1px solid var(--line); border-radius:6px; padding:10px 14px; margin:12px 0; }
   .card h3 { margin:0 0 6px; }
   .muted { color:#667; }
+  .bar { display:inline-block; height:12px; background:var(--main); vertical-align:middle; }
+  td.ans { font-weight:bold; background:#e8f0fe; }
+  td.flag { color:var(--bad); text-align:left; white-space:normal; min-width:200px; }
+  @media print {
+    header, nav, .noprint { display:none !important; }
+    body { background:#fff; }
+    main { border:none; margin:0; padding:0; }
+    .scroll { max-height:none; overflow:visible; border:none; }
+    th { position:static; }
+    .card, table { page-break-inside:auto; }
+  }
   button.b { font:inherit; padding:6px 12px; border:1px solid #9aa4b5; background:#fff; border-radius:4px; cursor:pointer; }
   button.b.p { background:var(--main); color:#fff; border-color:var(--main); }
   button.b.d { color:var(--bad); border-color:var(--bad); }
@@ -52,7 +63,7 @@
 <body>
 <header>
   <h1>교과 관리 프로그램</h1>
-  <span class="sub">나이스 파일 불러오기 · 성적 합산과 5등급 · 나이스 업로드 파일 · 가명 처리</span>
+  <span class="sub">나이스 파일 불러오기 · 성적 합산과 5등급 · 문항·결과 분석 · 나이스 업로드 파일 · 가명 처리</span>
   <span class="sub" id="saveState"></span>
 </header>
 <nav id="nav"></nav>
@@ -300,30 +311,35 @@ const Xlsx = (() => {
       if (method === 0) data = raw.slice();
       else if (method === 8) data = await inflateRaw(raw);
       else throw new Error('지원하지 않는 압축 방식입니다.');
-      out.push({ name, data });
+      out.push({ name, data, method });
       p += 46 + nl + xl + cl;
     }
     return out;
   }
   const CRC = (() => { const t = new Uint32Array(256); for (let i = 0; i < 256; i++) { let c = i; for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; t[i] = c >>> 0; } return t; })();
   const crc32 = u8 => { let c = 0xFFFFFFFF; for (let i = 0; i < u8.length; i++) c = CRC[(c ^ u8[i]) & 255] ^ (c >>> 8); return (c ^ 0xFFFFFFFF) >>> 0; };
-  // 압축 없이(저장 방식) 묶는다. 엑셀과 나이스 모두 읽을 수 있는 표준 형식.
-  function zip(entries) {
+  async function deflateRaw(u8) {
+    const cs = new CompressionStream('deflate-raw');
+    return new Uint8Array(await new Response(new Blob([u8]).stream().pipeThrough(cs)).arrayBuffer());
+  }
+  // 원본 파일과 같은 방식(압축한 것은 압축, 아닌 것은 그대로)으로 다시 묶는다.
+  async function zip(entries) {
     const chunks = [], central = []; let off = 0;
-    for (const { name, data } of entries) {
+    for (const { name, data, method = 8 } of entries) {
       const nb = te.encode(name), crc = crc32(data);
+      const body = method === 8 ? await deflateRaw(data) : data;
       const h = new DataView(new ArrayBuffer(30 + nb.length));
-      h.setUint32(0, 0x04034b50, true); h.setUint16(4, 20, true); h.setUint16(6, 0x0800, true); h.setUint16(8, 0, true);
+      h.setUint32(0, 0x04034b50, true); h.setUint16(4, 20, true); h.setUint16(6, 0x0800, true); h.setUint16(8, method, true);
       h.setUint16(10, 0, true); h.setUint16(12, 0x21, true); h.setUint32(14, crc, true);
-      h.setUint32(18, data.length, true); h.setUint32(22, data.length, true); h.setUint16(26, nb.length, true); h.setUint16(28, 0, true);
+      h.setUint32(18, body.length, true); h.setUint32(22, data.length, true); h.setUint16(26, nb.length, true); h.setUint16(28, 0, true);
       new Uint8Array(h.buffer).set(nb, 30);
       const c = new DataView(new ArrayBuffer(46 + nb.length));
-      c.setUint32(0, 0x02014b50, true); c.setUint16(4, 20, true); c.setUint16(6, 20, true); c.setUint16(8, 0x0800, true); c.setUint16(10, 0, true);
-      c.setUint16(12, 0, true); c.setUint16(14, 0x21, true); c.setUint32(16, crc, true); c.setUint32(20, data.length, true); c.setUint32(24, data.length, true);
+      c.setUint32(0, 0x02014b50, true); c.setUint16(4, 20, true); c.setUint16(6, 20, true); c.setUint16(8, 0x0800, true); c.setUint16(10, method, true);
+      c.setUint16(12, 0, true); c.setUint16(14, 0x21, true); c.setUint32(16, crc, true); c.setUint32(20, body.length, true); c.setUint32(24, data.length, true);
       c.setUint16(28, nb.length, true); c.setUint32(42, off, true);
       new Uint8Array(c.buffer).set(nb, 46);
-      chunks.push(new Uint8Array(h.buffer), data); central.push(new Uint8Array(c.buffer));
-      off += 30 + nb.length + data.length;
+      chunks.push(new Uint8Array(h.buffer), body); central.push(new Uint8Array(c.buffer));
+      off += 30 + nb.length + body.length;
     }
     const csize = central.reduce((a, b) => a + b.length, 0);
     const e = new DataView(new ArrayBuffer(22));
@@ -450,13 +466,13 @@ const Xlsx = (() => {
       this.dirty.add(this.ssPath);
       return this.ss.length - 1;
     }
-    toBlob() {
+    async toBlob() {
       const ser = new XMLSerializer();
       return zip(this.entries.map(e => {
         if (!this.dirty.has(e.name)) return e;
         let s = ser.serializeToString(this.docs.get(e.name));
         if (!s.startsWith('<?xml')) s = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\r\n' + s;
-        return { name: e.name, data: te.encode(s) };
+        return { name: e.name, data: te.encode(s), method: e.method };
       }));
     }
   }
@@ -497,6 +513,7 @@ const Nais = (() => {
       year: g(/(\d{4})\s*학년도/), sem: g(/(\d)\s*학기/), grade: g(/(\d)\s*학년(?!도)/),
       exam: g(/(?:^|\s)고사\s*:\s*(\S+)/), subject: g(/교과목\s*:\s*(.+?)(?=\s{2,}|\s+\S*만점|$)/),
       max: (m => m ? Xlsx.normNum(m) : '')(g(/만점\s*:\s*([\d.]+)/)), room: g(/(\d+)\s*강의실/),
+      teachers: g(/교과담당교사\s*:\s*([^:]+?)(?=\s{2,}|$)/).split(/\s*,\s*/).filter(Boolean),
     };
   }
 
@@ -559,18 +576,149 @@ const Nais = (() => {
     };
   }
 
+  // 학생별 정오표: "." 맞음, 숫자 = 고른 오답, 알파벳 = 복수 표기, "-" = 무표기
+  function omr(sh) {
+    let hr = 0, rAns = 0, rPts = 0;
+    for (let r = 1; r <= Math.min(sh.maxRow, 20); r++) {
+      const a = clean(sh.at(r, 1)), c = clean(sh.at(r, 3));
+      if (!hr && a === '반/번호' && c === '번호') hr = r;
+      if (c === '정답') rAns = r;
+      if (c === '배점') rPts = r;
+    }
+    let s = '';
+    for (let r = 1; r < hr; r++) for (let c = 1; c <= sh.maxCol; c++) s += ' ' + sh.at(r, c);
+    const g = re => ((re.exec(s) || [])[1] || '').trim();
+    const items = [], col = {};
+    for (let c = 4; c <= sh.maxCol; c++) {
+      const h = clean(sh.at(hr, c));
+      if (/^\d+$/.test(h)) items.push({ c, no: +h, ans: sh.text(rAns, c), pts: sh.text(rPts, c) });
+      else if (h) col[h] = c;
+    }
+    const students = [];
+    for (let r = Math.max(rAns, rPts) + 1; r <= sh.maxRow; r++) {
+      const a = sh.text(r, 1);
+      if (a.startsWith('※')) break;
+      const m = /^(\d+)\/(\d+)$/.exec(clean(sh.at(r, 2)));
+      if (!m) continue;
+      const v = name => col[name] ? sh.text(r, col[name]) : '';
+      students.push({ pid: a, cls: +m[1], num: +m[2], resp: items.map(it => sh.text(r, it.c)), sel: v('선택형점수'), sub: v('서답형점수'), etc: v('기타점수'), total: v('과목총점') });
+    }
+    return {
+      kind: 'omr', year: g(/(\d{4})\s*학년도/), sem: g(/(\d)\s*학기/), grade: g(/(\d)\s*학년(?!도)/), room: g(/(\d+)\s*강의실/),
+      exam: g(/(\S+고사)/), subject: g(/(\S+:\S+)/), max: rPts && col['과목총점'] ? sh.text(rPts, col['과목총점']) : '',
+      items: items.map(({ no, ans, pts }) => ({ no, ans, pts })), students,
+    };
+  }
+
   async function open(file) {
     const book = await Xlsx.Book.open(await file.arrayBuffer());
     const sh = book.sheets[0];
     const kind = detect(sh);
     if (!kind) throw new Error('나이스 파일 모양이 아닙니다. 첫 번째 시트에서 알아볼 수 있는 제목 줄을 찾지 못했습니다.');
-    const data = kind === 'examAll' ? examAll(sh) : kind === 'examClass' ? examClass(sh) : kind === 'perf' ? perf(sh, file.name) : { kind };
+    const data = kind === 'examAll' ? examAll(sh) : kind === 'examClass' ? examClass(sh) : kind === 'perf' ? perf(sh, file.name) : kind === 'omr' ? omr(sh) : { kind };
     return { book, sheet: sh, kind, data };
   }
 
-  return { detect, examAll, examClass, perf, open, normSubj, clean, KIND };
+  return { detect, examAll, examClass, perf, omr, open, normSubj, clean, KIND };
 })();
 //</NAIS>
+</script>
+
+<script>
+//<ANA>
+// 문항 분석과 결과 분석. 화면과 무관한 계산만 둔다.
+const Ana = (() => {
+  const mean = a => a.reduce((x, y) => x + y, 0) / a.length;
+  const sdp = a => { const m = mean(a); return Math.sqrt(a.reduce((x, y) => x + (y - m) ** 2, 0) / a.length); };
+  const keyOrder = (a, b) => a.localeCompare(b, 'ko', { numeric: true });
+
+  // 정오표 문항 분석. 상위·하위 집단은 총점 순 27%.
+  function items(o, keyFilter) {
+    let keys = Object.keys(o.resp).sort(keyOrder);
+    if (keyFilter) keys = keys.filter(keyFilter);
+    const n = keys.length; if (!n) return null;
+    const tot = Object.fromEntries(keys.map(k => [k, Number(o.total[k])]));
+    const order = [...keys].sort((a, b) => tot[b] - tot[a] || keyOrder(a, b));
+    const g = Math.max(1, Math.round(n * 0.27));
+    const up = new Set(order.slice(0, g)), lo = new Set(order.slice(n - g));
+    const totals = keys.map(k => tot[k]), mT = mean(totals), sdT = sdp(totals);
+    const pts = o.items.map(it => Number(it.pts));
+    const res = o.items.map((it, i) => {
+      const dist = {}, distUp = {};
+      let c = 0, cu = 0, cl = 0, sumC = 0, sumW = 0;
+      for (const k of keys) {
+        const code = o.resp[k][i], ok = code === '.';
+        const ch = ok ? 'O' : /^\d$/.test(code) ? code : /^[A-Z]$/.test(code) ? 'M' : '-';
+        dist[ch] = (dist[ch] || 0) + 1;
+        if (up.has(k)) distUp[ch] = (distUp[ch] || 0) + 1;
+        if (ok) { c++; sumC += tot[k]; if (up.has(k)) cu++; if (lo.has(k)) cl++; } else sumW += tot[k];
+      }
+      const p = c / n, D = (cu - cl) / g;
+      const rpb = c && c < n && sdT ? ((sumC / c - sumW / (n - c)) / sdT) * Math.sqrt(p * (1 - p)) : null;
+      const ans = String(it.ans).split(/[,\s]+/).filter(Boolean);
+      const choices = {};
+      for (let x = 1; x <= 5; x++) choices[x] = dist[String(x)] || 0;
+      if (ans.length === 1 && choices[ans[0]] !== undefined) choices[ans[0]] += dist.O || 0;
+      const upOk = distUp.O || 0;
+      const suspect = Object.entries(distUp).filter(([ch, v]) => /^\d$/.test(ch) && v > upOk).map(([ch]) => ch);
+      const notes = [];
+      if (suspect.length) notes.push(`상위 집단이 정답보다 ${suspect.join('·')}번을 더 많이 고름 — 정답 확인 필요`);
+      if (D < 0) notes.push('하위 집단 정답률이 더 높음 — 문항 검토');
+      else if (D < 0.2) notes.push('변별도 낮음');
+      if (p >= 0.9) notes.push('매우 쉬움');
+      if (p < 0.3) notes.push('매우 어려움');
+      return { no: it.no, ans: it.ans, pts: it.pts, n, correct: c, p, D, rpb, level: p >= 0.8 ? '쉬움' : p >= 0.4 ? '보통' : '어려움', choices, multi: dist.M || 0, blank: dist['-'] || 0, notes };
+    });
+    // 신뢰도: 문항 점수(맞으면 배점, 틀리면 0)로 구한 Cronbach α
+    const k = o.items.length;
+    const itemScores = o.items.map((_, i) => keys.map(key => o.resp[key][i] === '.' ? pts[i] : 0));
+    const selTotals = keys.map((_, j) => itemScores.reduce((a, s) => a + s[j], 0));
+    const vT = sdp(selTotals) ** 2, sumV = itemScores.reduce((a, s) => a + sdp(s) ** 2, 0);
+    const alpha = k > 1 && vT > 0 ? (k / (k - 1)) * (1 - sumV / vT) : null;
+    return { n, g, mean: mT, sd: sdT, alpha, meanP: mean(res.map(r => r.p)), items: res };
+  }
+
+  function byClass(o) {
+    const keys = Object.keys(o.resp);
+    const classes = [...new Set(keys.map(k => +k.split('/')[0]))].sort((a, b) => a - b);
+    return classes.map(cls => {
+      const ks = keys.filter(k => +k.split('/')[0] === cls);
+      return { cls, n: ks.length, p: o.items.map((_, i) => ks.filter(k => o.resp[k][i] === '.').length / ks.length) };
+    });
+  }
+
+  // 반별·교사별 결과 통계 (Core.compute 결과를 받아 쓴다)
+  function classStats(P, R) {
+    const groups = new Map();
+    for (const r of R.rows) {
+      if (r.excluded) continue;
+      const cls = String(+r.s.cls || 0);
+      if (!groups.has(cls)) groups.set(cls, []);
+      groups.get(cls).push(r);
+    }
+    const stat = rows => {
+      const comp = {};
+      for (const c of R.comps) {
+        const v = rows.map(r => String(r.s.scores?.[c.id] ?? '').trim()).filter(x => Core.classify(x) === 'score').map(Number);
+        comp[c.id] = v.length ? { n: v.length, mean: mean(v), sd: sdp(v) } : null;
+      }
+      const t = rows.filter(r => r.total).map(r => Number(Core.fmt(r.total, 4)));
+      const grades = {}, achs = {};
+      rows.forEach(r => { if (r.grade) grades[r.grade] = (grades[r.grade] || 0) + 1; if (r.ach) achs[r.ach] = (achs[r.ach] || 0) + 1; });
+      return { n: rows.length, comp, total: t.length ? { n: t.length, mean: mean(t), sd: sdp(t), max: Math.max(...t), min: Math.min(...t) } : null, grades, achs };
+    };
+    const classes = [...groups.keys()].sort((a, b) => a - b).map(cls => ({ cls, teacher: (P.classTeacher || {})[cls] || '', ...stat(groups.get(cls)) }));
+    const byT = new Map();
+    classes.forEach(c => { if (!c.teacher) return; if (!byT.has(c.teacher)) byT.set(c.teacher, { classes: [], rows: [] }); byT.get(c.teacher).classes.push(c.cls); byT.get(c.teacher).rows.push(...groups.get(c.cls)); });
+    const teachers = [...byT].map(([teacher, v]) => ({ teacher, classes: v.classes, ...stat(v.rows) }));
+    const bins = Array(10).fill(0);
+    for (const r of R.rows) if (r.total && !r.excluded) bins[Math.min(9, Math.floor(Number(Core.fmt(r.total, 4)) / 10))]++;
+    return { classes, teachers, all: stat([...groups.values()].flat()), bins };
+  }
+
+  return { items, byClass, classStats, mean, sdp };
+})();
+//</ANA>
 </script>
 
 <script>
@@ -620,7 +768,7 @@ async function readText(file) {
 }
 const fileTag = () => [P.gradeYear && P.gradeYear + '학년', P.subject].filter(Boolean).join('_') || '과목';
 
-const TABS = [['setup', '① 기초 설정'], ['import', '② 나이스 파일 불러오기'], ['roster', '③ 명단'], ['scores', '④ 점수 입력'], ['result', '⑤ 결과'], ['export', '⑥ 나이스 업로드 파일'], ['pseudo', '⑦ 가명 처리'], ['file', '⑧ 저장·불러오기']];
+const TABS = [['setup', '① 기초 설정'], ['import', '② 나이스 파일 불러오기'], ['roster', '③ 명단'], ['scores', '④ 점수 입력'], ['result', '⑤ 결과'], ['analysis', '⑥ 분석'], ['export', '⑦ 나이스 업로드 파일'], ['pseudo', '⑧ 가명 처리'], ['file', '⑨ 저장·불러오기']];
 const pad2 = n => String(n).padStart(2, '0');
 const numOf = s => s.num || (/^\d{5}$/.test(s.sid) ? String(+s.sid.slice(3)) : '');
 const findStu = (cls, num) => P.students.find(s => String(+s.cls) === String(+cls) && String(+numOf(s)) === String(+num));
@@ -692,6 +840,7 @@ VIEW.setup = () => {
       const has = P.students.some(s => String(s.scores?.[c.id] ?? '') !== '');
       if (!confirm(`"${c.name}"을(를) 삭제할까요?` + (has ? '\n입력된 점수도 함께 지워집니다.' : ''))) return;
       P.components.splice(+d, 1); P.students.forEach(s => { if (s.scores) delete s.scores[c.id]; });
+      if (P.omr) delete P.omr[c.id];
       save(); VIEW.setup();
     }
   };
@@ -935,6 +1084,38 @@ function planImport(it) {
       }
     }
     if (blank) warns.push(`빈 점수 칸 ${blank}개는 건너뜁니다.`);
+  } else if (it.kind === 'omr') {
+    checkSubject(d.subject); checkGrade(d.grade);
+    if (it.target == null) {
+      const key = Nais.clean(d.exam).replace(/고사$/, '');
+      it.target = (key && P.components.find(c => c.kind === '지필' && Nais.clean(c.name).includes(key)))?.id || '';
+    }
+    const comp = P.components.find(c => c.id === it.target);
+    if (!comp) errors.push('어느 시험의 정오표인지 고르세요.');
+    if (!d.items.length) errors.push('문항을 찾지 못했습니다.');
+    d.items.forEach(x => { if (!Core.parse(x.pts)) errors.push(`${x.no}번 문항의 배점 "${x.pts}"을(를) 읽을 수 없습니다.`); });
+    const prev = comp && P.omr?.[comp.id];
+    if (prev && (prev.items.length !== d.items.length || prev.items.some((x, i) => x.ans !== d.items[i].ans || x.pts !== d.items[i].pts)))
+      errors.push('이미 불러온 다른 반 정오표와 정답 또는 배점이 다릅니다. 같은 시험의 정오표인지 확인하세요.');
+    let ok = 0;
+    const zero = Core.F(0n), P0 = v => v === '' ? zero : Core.parse(v);
+    for (const st of d.students) {
+      const key = `${st.cls}/${st.num}`;
+      if (seen.has(key)) errors.push(`${key}이(가) 두 번 들어 있습니다.`); seen.add(key);
+      const badCode = st.resp.find(c => !/^(\.|-|[1-9]|[A-Z])?$/.test(c));
+      if (badCode !== undefined) { errors.push(`${key}: 알 수 없는 응답 표시 "${badCode}"`); continue; }
+      let sum = zero;
+      st.resp.forEach((c, i) => { if (c === '.' && Core.parse(d.items[i].pts)) sum = Core.add(sum, Core.parse(d.items[i].pts)); });
+      const sel = P0(st.sel), sub = P0(st.sub), etc = P0(st.etc), total = Core.parse(st.total);
+      if (!sel || !total || !sub || !etc) { errors.push(`${key}: 점수 칸을 읽을 수 없습니다.`); continue; }
+      if (Core.cmp(sum, sel) !== 0) { errors.push(`${key} 검산 불일치: 맞힌 문항 배점 합 ${Core.fmt(sum, 1)}, 선택형 점수 ${st.sel}.`); continue; }
+      if (Core.cmp(Core.add(Core.add(sel, sub), etc), total) !== 0) { errors.push(`${key} 검산 불일치: 선택형+서답형+기타가 총점 ${st.total}과 다릅니다.`); continue; }
+      const s = findStu(st.cls, st.num), have = comp && s ? String(s.scores?.[comp.id] ?? '') : '';
+      if (Core.classify(have) === 'score' && Core.cmp(Core.parse(have), total) !== 0) errors.push(`${key}: 정오표 총점 ${st.total}과 이미 불러온 [${comp.name}] 점수 ${have}이(가) 다릅니다.`);
+      ok++;
+    }
+    if (P.students.length) { const miss = d.students.filter(st => !findStu(st.cls, st.num)).length; if (miss) warns.push(`명단에 없는 학생 ${miss}명이 정오표에 있습니다.`); }
+    return { errors, warns, updates, omr: true, students: d.students.length, verified: ok, items: d.items.length };
   } else {
     return { errors: [], warns: [], updates, unsupported: true };
   }
@@ -950,6 +1131,14 @@ function applyImport(it) {
   const d = it.data;
   if (!P.subject && d.subject) P.subject = d.subject.replace(/^[^:]*:/, '').replace(/\(\s*\d+\s*\)\s*$/, '').trim();
   if (!P.students.length) { if (d.year) P.year = d.year; if (d.sem) P.semester = d.sem; if (d.grade) P.gradeYear = d.grade; }
+  if (d.teachers?.length) P.teacherNames = [...new Set([...(P.teacherNames || []), ...d.teachers])];
+  if (it.kind === 'omr') {
+    P.omr ||= {};
+    const o = P.omr[it.target] ||= { items: d.items, resp: {}, total: {}, files: [] };
+    for (const st of d.students) { const k = `${st.cls}/${st.num}`; o.resp[k] = st.resp; o.total[k] = st.total; }
+    if (!o.files.includes(it.name)) o.files.push(it.name);
+    it.applied = d.students.length; save(); return;
+  }
   for (const u of it.plan.updates) {
     let s = findStu(u.cls, u.num);
     if (!s) { s = { sid: P.gradeYear + pad2(u.cls) + pad2(u.num), name: '', cls: String(u.cls), num: String(u.num), pid: '', code: '', scores: {}, src: {} }; P.students.push(s); }
@@ -968,22 +1157,86 @@ function renderImports() {
     const meta = [it.kind && Nais.KIND[it.kind], d.year && d.year + '학년도', d.sem && d.sem + '학기', d.grade && d.grade + '학년', d.exam, d.subject, d.max && '만점 ' + d.max, d.room && d.room + '강의실'].filter(Boolean).map(esc).join(' · ');
     const head = `<h3>${esc(it.name)}</h3><div class="muted">${meta}</div>`;
     const rm = `<button class="b" data-act="remove" data-i="${i}">목록에서 지우기</button>`;
-    if (it.applied) return `<div class="card">${head}<div class="box ok">반영했습니다. (${it.applied}칸)</div>${rm}</div>`;
+    if (it.applied) return `<div class="card">${head}<div class="box ok">반영했습니다. (${it.applied}${it.kind === 'omr' ? '명' : '칸'})</div>${rm}</div>`;
     const pl = it.plan = planImport(it);
     if (pl.unsupported) return `<div class="card">${head}<div class="box warn">이 파일은 이후 단계(문항 분석·세특)에서 씁니다. 지금은 점수로 불러오지 않습니다.</div>${rm}</div>`;
-    const sel = (it.kind === 'examAll' || it.kind === 'examClass')
-      ? `<div class="row"><label>넣을 평가 <select data-act="target" data-i="${i}"><option value="">고르세요</option>${P.components.map(c => `<option value="${c.id}" ${c.id === it.target ? 'selected' : ''}>${esc(c.name)} (${c.kind}, 만점 ${esc(c.max)})</option>`).join('')}</select></label></div>` : '';
+    const sel = (it.kind === 'examAll' || it.kind === 'examClass' || it.kind === 'omr')
+      ? `<div class="row"><label>${it.kind === 'omr' ? '어느 시험의 정오표인지' : '넣을 평가'} <select data-act="target" data-i="${i}"><option value="">고르세요</option>${P.components.map(c => `<option value="${c.id}" ${c.id === it.target ? 'selected' : ''}>${esc(c.name)} (${c.kind}, 만점 ${esc(c.max)})</option>`).join('')}</select></label></div>` : '';
     const ver = it.verify ? `<div>반별 검산: ${it.verify.map(v => `${v.cls}반 ${v.n}명 ${v.ok ? '<span style="color:var(--ok)">✔</span>' : '<span style="color:var(--bad)">✘</span>'}`).join(' · ')}</div>` : '';
     const add = it.missingAreas ? `<div class="row"><button class="b" data-act="addAreas" data-i="${i}">평가 계획에 이 파일의 영역 추가</button><span class="muted">추가한 뒤 ① 기초 설정에서 반영 비율을 넣으세요.</span></div>` : '';
     return `<div class="card">${head}${sel}${ver}
       ${pl.errors.length ? `<div class="box err"><b>반영할 수 없습니다. 걸린 항목 ${pl.errors.length}개</b><br>${pl.errors.slice(0, 20).map(esc).join('<br>')}${pl.errors.length > 20 ? `<br>… 외 ${pl.errors.length - 20}개` : ''}</div>${add}`
+        : pl.omr ? `<div class="box ok"><b>검사 통과.</b> 학생 ${pl.students}명, 문항 ${pl.items}개. 학생마다 맞힌 문항의 배점 합이 선택형 점수와 같은지, 총점이 이미 불러온 점수와 같은지 확인했습니다. (${pl.verified}명 일치)</div>`
         : `<div class="box ok"><b>검사 통과.</b> 학생 ${pl.students}명 (새로 추가 ${pl.newCount}명), 점수 ${pl.updates.length}칸${pl.changed ? `, <span style="color:var(--bad)">이미 있던 점수와 달라지는 칸 ${pl.changed}개</span>` : ''}</div>`}
       ${pl.warns.length ? `<div class="box warn">${pl.warns.slice(0, 10).map(esc).join('<br>')}</div>` : ''}
       <div class="row"><button class="b p" data-act="apply" data-i="${i}" ${pl.errors.length ? 'disabled' : ''}>반영</button>${rm}</div></div>`;
   }).join('');
 }
 
-// ⑥ 나이스 업로드 파일
+// ⑥ 분석
+VIEW.analysis = () => {
+  const R = Core.compute(P), A = Ana.classStats(P, R);
+  const f1 = x => x == null ? '' : x.toFixed(1), f2 = x => x == null ? '' : x.toFixed(2), pc = x => (x * 100).toFixed(1);
+  const G = R.type.grade, AC = R.type.ach;
+  const head = first => `<tr>${first}<th>인원</th>${R.comps.map(c => `<th>${esc(c.name)}<br><small>평균 / 만점 ${esc(c.max)}</small></th>`).join('')}<th>합계 평균</th><th>표준편차</th><th>최고</th><th>최저</th>${G ? [1, 2, 3, 4, 5].map(g => `<th>${g}등급</th>`).join('') : ''}${AC ? AC.map(a => `<th>${a[1]}</th>`).join('') : ''}</tr>`;
+  const cells = st => `<td>${st.n}</td>${R.comps.map(c => `<td>${st.comp[c.id] ? f1(st.comp[c.id].mean) : ''}</td>`).join('')}<td>${st.total ? f2(st.total.mean) : ''}</td><td>${st.total ? f2(st.total.sd) : ''}</td><td>${st.total ? f2(st.total.max) : ''}</td><td>${st.total ? f2(st.total.min) : ''}</td>${G ? [1, 2, 3, 4, 5].map(g => `<td>${st.grades[g] || 0}</td>`).join('') : ''}${AC ? AC.map(a => `<td>${st.achs[a[1]] || 0}</td>`).join('') : ''}`;
+  const maxBin = Math.max(1, ...A.bins);
+  const omrComps = R.comps.filter(c => P.omr?.[c.id] && Object.keys(P.omr[c.id].resp).length);
+  const omrHtml = omrComps.map(c => {
+    const o = P.omr[c.id], I = Ana.items(o), BC = Ana.byClass(o);
+    return `<div class="card"><h3>문항 분석: ${esc(c.name)}</h3>
+      <div class="muted">정오표 ${o.files.length}개 · 응시 ${I.n}명 · 상위·하위 집단 각 ${I.g}명(27%)</div>
+      <div class="stats" style="margin:8px 0"><div><b>${f1(I.mean)}</b>평균</div><div><b>${f1(I.sd)}</b>표준편차</div><div><b>${pc(I.meanP)}%</b>평균 정답률</div><div><b>${I.alpha == null ? '-' : f2(I.alpha)}</b>신뢰도(α)</div>
+        <div><b>${I.items.filter(x => x.level === '어려움').length}</b>어려움</div><div><b>${I.items.filter(x => x.level === '보통').length}</b>보통</div><div><b>${I.items.filter(x => x.level === '쉬움').length}</b>쉬움</div></div>
+      <div class="scroll"><table><thead><tr><th>번호</th><th>정답</th><th>배점</th><th>정답률(%)</th><th>난이도</th><th>변별도</th><th>문항-총점 상관</th>${[1, 2, 3, 4, 5].map(x => `<th>${x}번(%)</th>`).join('')}<th>복수 표기</th><th>무표기</th><th>검토할 점</th></tr></thead><tbody>
+      ${I.items.map(x => `<tr><td>${x.no}</td><td>${esc(x.ans)}</td><td>${esc(x.pts)}</td><td>${pc(x.p)}</td><td>${x.level}</td><td>${f2(x.D)}</td><td>${x.rpb == null ? '-' : f2(x.rpb)}</td>
+        ${[1, 2, 3, 4, 5].map(k => `<td class="${String(x.ans).split(/[,\s]+/).includes(String(k)) ? 'ans' : ''}">${pc(x.choices[k] / x.n)}</td>`).join('')}<td>${x.multi}</td><td>${x.blank}</td><td class="flag">${x.notes.map(esc).join('<br>')}</td></tr>`).join('')}
+      </tbody></table></div>
+      ${BC.length > 1 ? `<h3 style="margin-top:12px">반별 문항 정답률(%)</h3><div class="scroll"><table><thead><tr><th>반</th><th>인원</th>${o.items.map(x => `<th>${x.no}</th>`).join('')}</tr></thead><tbody>
+        ${BC.map(b => `<tr><td>${b.cls}반</td><td>${b.n}</td>${b.p.map(p => `<td>${pc(p)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>` : ''}
+      <div class="row noprint"><button class="b" data-csv="${c.id}">문항 분석 CSV 내려받기</button></div></div>`;
+  }).join('');
+  $('#main').innerHTML = `
+    <h2>분석 <span class="tag">교사 확인용</span></h2>
+    <div class="row noprint"><button class="b" id="printBtn">인쇄 / PDF로 저장</button><button class="b" id="csvClass">반별 통계 CSV 내려받기</button></div>
+    ${R.final ? '' : `<div class="box warn">⑤ 결과의 검사에서 걸린 항목이 있어 아래 합계·등급은 임시 값입니다. (${R.errors.length}개)</div>`}
+    <h3>전체</h3>
+    <div class="scroll"><table><thead>${head('<th>구분</th>')}</thead><tbody><tr><td>전체</td>${cells(A.all)}</tr></tbody></table></div>
+    <h3>반별 <span class="muted" style="font-weight:normal">— 담당 교사 칸을 채우면 교사별 표가 나옵니다</span></h3>
+    <div class="scroll"><table id="clsTable"><thead>${head('<th>반</th><th>담당 교사</th>')}</thead><tbody>
+      ${A.classes.map(c => `<tr><td>${esc(c.cls)}반</td><td><input type="text" list="tnames" data-tcls="${esc(c.cls)}" value="${esc(c.teacher)}" placeholder="이름"></td>${cells(c)}</tr>`).join('')}
+    </tbody></table></div>
+    <datalist id="tnames">${(P.teacherNames || []).map(n => `<option value="${esc(n)}">`).join('')}</datalist>
+    ${A.teachers.length ? `<h3>교사별</h3><div class="scroll"><table><thead>${head('<th>교사</th><th>반</th>')}</thead><tbody>
+      ${A.teachers.map(t => `<tr><td>${esc(t.teacher)}</td><td>${t.classes.join(', ')}</td>${cells(t)}</tr>`).join('')}</tbody></table></div>` : ''}
+    <h3>합계 점수 분포 (10점 구간)</h3>
+    <table><thead><tr><th>구간</th><th>인원</th><th></th></tr></thead><tbody>
+      ${A.bins.map((b, i) => ({ b, i })).reverse().map(({ b, i }) => `<tr><td>${i * 10}${i === 9 ? '~100' : `~${i * 10 + 10} 미만`}</td><td>${b}</td><td class="l" style="min-width:220px"><span class="bar" style="width:${Math.round(b / maxBin * 200)}px"></span></td></tr>`).join('')}
+    </tbody></table>
+    <h2 style="margin-top:22px">문항 분석</h2>
+    ${omrHtml || '<p class="help">② 나이스 파일 불러오기에서 "학생별 정오표"를 불러오면 문항 분석이 나옵니다. 반마다 하나씩 모두 불러오면 학년 전체로 분석합니다.</p>'}
+    <p class="help">정답률 = 맞힌 학생 ÷ 응시 학생. 난이도: 정답률 80% 이상 쉬움, 40~80% 보통, 40% 미만 어려움. 변별도 = 상위 27% 정답률 − 하위 27% 정답률(0.2 미만이면 낮음, 음수면 검토). 문항-총점 상관은 점이연 상관계수. 신뢰도(α)는 문항 점수로 구한 Cronbach α. 상위·하위 집단은 정오표의 과목총점 순입니다.</p>`;
+  $('#main').onchange = e => {
+    const t = e.target; if (t.dataset.tcls == null) return;
+    (P.classTeacher ||= {})[t.dataset.tcls] = t.value.trim(); save(); VIEW.analysis();
+  };
+  $('#main').onclick = e => {
+    const t = e.target;
+    if (t.id === 'printBtn') window.print();
+    if (t.id === 'csvClass') {
+      const hdr = ['구분', '담당 교사', '인원', ...R.comps.map(c => c.name + ' 평균'), '합계 평균', '표준편차', '최고', '최저', ...(G ? [1, 2, 3, 4, 5].map(g => g + '등급') : []), ...(AC ? AC.map(a => a[1]) : [])];
+      const row = (label, teacher, st) => [label, teacher, st.n, ...R.comps.map(c => st.comp[c.id] ? f2(st.comp[c.id].mean) : ''), st.total ? f2(st.total.mean) : '', st.total ? f2(st.total.sd) : '', st.total ? f2(st.total.max) : '', st.total ? f2(st.total.min) : '', ...(G ? [1, 2, 3, 4, 5].map(g => st.grades[g] || 0) : []), ...(AC ? AC.map(a => st.achs[a[1]] || 0) : [])];
+      download(`반별통계_${fileTag()}.csv`, Core.toCSV([hdr, row('전체', '', A.all), ...A.classes.map(c => row(c.cls + '반', c.teacher, c)), ...A.teachers.map(t => row(t.teacher + ' (' + t.classes.join(',') + '반)', t.teacher, t))]));
+    }
+    if (t.dataset.csv) {
+      const c = P.components.find(x => x.id === t.dataset.csv), I = Ana.items(P.omr[c.id]);
+      const hdr = ['번호', '정답', '배점', '정답률(%)', '난이도', '변별도', '문항-총점 상관', '1번(%)', '2번(%)', '3번(%)', '4번(%)', '5번(%)', '복수 표기', '무표기', '검토할 점'];
+      download(`문항분석_${fileTag()}_${c.name}.csv`, Core.toCSV([hdr, ...I.items.map(x => [x.no, x.ans, x.pts, pc(x.p), x.level, f2(x.D), x.rpb == null ? '' : f2(x.rpb), ...[1, 2, 3, 4, 5].map(k => pc(x.choices[k] / x.n)), x.multi, x.blank, x.notes.join(' / ')])]));
+    }
+  };
+};
+
+// ⑦ 나이스 업로드 파일
 VIEW.export = () => {
   $('#main').oninput = $('#main').onchange = $('#main').onclick = null;
   $('#main').innerHTML = `
@@ -1030,7 +1283,7 @@ async function makePerfUpload(file) {
     }
     if (errors.length) return card(`<div class="box err"><b>파일을 만들지 않았습니다. 걸린 항목 ${errors.length}개</b><br>${errors.slice(0, 20).map(esc).join('<br>')}${errors.length > 20 ? `<br>… 외 ${errors.length - 20}개` : ''}</div>`);
     for (const e of expect) o.sheet.set(e.ref, e.value, 'n');
-    const blob = o.book.toBlob();
+    const blob = await o.book.toBlob();
     const back = (await Xlsx.Book.open(await blob.arrayBuffer())).sheets[0];
     const orig = (await Xlsx.Book.open(await file.arrayBuffer())).sheets[0];
     const filled = new Set(expect.map(e => e.ref));
