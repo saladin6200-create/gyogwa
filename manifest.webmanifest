@@ -1,0 +1,16 @@
+{
+  "name": "교과 관리 프로그램",
+  "short_name": "교과 관리",
+  "description": "성적 합산·5등급, 문항·결과 분석, 수행평가·지필 출제와 채점, 세특, 나이스 업로드 파일",
+  "lang": "ko",
+  "start_url": "./%EA%B5%90%EA%B3%BC%EA%B4%80%EB%A6%AC.html",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#f4f5fb",
+  "theme_color": "#5865f2",
+  "icons": [
+    { "src": "icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "icon-512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "icon-maskable.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}

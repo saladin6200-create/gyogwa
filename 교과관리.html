@@ -4,6 +4,9 @@
 <meta charset="utf-8">
 <title>교과 관리 프로그램</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<meta name="theme-color" content="#5865f2">
 <style>
   :root {
     --bg:#f4f5fb; --surface:#fff; --soft:#f7f8fc; --ink:#22273a; --muted:#6c7389; --line:#e8eaf3; --line2:#d9dcea;
@@ -104,6 +107,9 @@
   .stats div:nth-child(5n+2) { background:#eef8ff; } .stats div:nth-child(5n+3) { background:#effaf4; } .stats div:nth-child(5n+4) { background:#fff6ea; } .stats div:nth-child(5n+5) { background:#fdf0f6; }
   .stats b { display:block; font-size:24px; color:var(--ink); letter-spacing:-.5px; margin-bottom:2px; }
   .bar { display:inline-block; height:10px; background:linear-gradient(90deg,#8b95ff,var(--main2)); border-radius:6px; vertical-align:middle; }
+  .install { margin:18px 4px 4px; padding:14px; border-radius:14px; background:linear-gradient(135deg,#eef0fe,#f4eefe); }
+  .install button { width:100%; }
+  .install p { margin:8px 2px 0; font-size:12px; color:var(--muted); line-height:1.5; }
   .hide { display:none; }
 
   /* 좁은 화면 */
@@ -135,6 +141,7 @@
   <aside>
     <div class="brand"><div class="logo emo">📒</div><h1>교과 관리<small>성적 · 평가 · 세특</small></h1></div>
     <nav id="nav"></nav>
+    <div id="installBox" class="install hide"><button class="b p" id="installBtn">💻 앱으로 설치</button><p>바탕화면·작업 표시줄 아이콘으로 바로 열리고, 인터넷이 없어도 됩니다.</p></div>
   </aside>
   <div class="content">
     <header>
@@ -3294,6 +3301,22 @@ VIEW.file = () => {
 };
 
 go('setup');
+
+// 앱으로 설치(크롬·엣지). 웹 주소로 열었을 때만 된다(파일을 직접 연 경우는 안 됨).
+(() => {
+  const box = $('#installBox'), btn = $('#installBtn');
+  const installed = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone;
+  if (location.protocol.startsWith('http') && 'serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+  if (installed() || !location.protocol.startsWith('http')) return;
+  let ask = null;
+  box.classList.remove('hide');
+  addEventListener('beforeinstallprompt', e => { e.preventDefault(); ask = e; });
+  addEventListener('appinstalled', () => box.classList.add('hide'));
+  btn.onclick = async () => {
+    if (ask) { ask.prompt(); const r = await ask.userChoice; ask = null; if (r.outcome === 'accepted') box.classList.add('hide'); return; }
+    alert('이 브라우저에서는 설치 버튼이 바로 뜨지 않습니다.\n\n· 크롬: 주소창 오른쪽의 설치 아이콘(모니터 모양) 또는 ⋮ 메뉴 → "전송, 저장, 공유" → "페이지를 앱으로 설치"\n· 엣지: ⋯ 메뉴 → "앱" → "이 사이트를 앱으로 설치"\n\n이미 설치했다면 바탕화면이나 시작 메뉴의 "교과 관리"를 여세요.');
+  };
+})();
 </script>
 </body>
 </html>
