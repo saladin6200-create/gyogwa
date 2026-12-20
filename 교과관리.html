@@ -893,6 +893,209 @@ const Ana = (() => {
 </script>
 
 <script>
+//<PERF>
+// 수행평가 채점 연결: 급간 환산, 급간 제안, 채점 결과 파일 검사. 화면과 무관한 계산만 둔다.
+const Perf = (() => {
+  const nz = s => String(s ?? '').replace(/\s+/g, '');
+  const ABSENT = ['미응시', '미제출', '결시', '불참'];
+
+  function defaults(comp) {
+    const bands = [['A', 20], ['B', 18], ['C', 16], ['D', 14], ['E', 12], ['F', 10], ['G', 8], ['H', 6]].map(([name, score]) => ({ name, score: String(score), min: '' }));
+    return { kind: 'hand', mode: 'band', rawMax: '50', items: '', target: '', absentName: '미응시', absentScore: '5', bands: equalCuts(bands, 50), classes: [], note: '' };
+  }
+  // 같은 간격으로 급간을 나눈다(마지막 등급은 그 아래 전부).
+  function equalCuts(bands, rawMax) {
+    const k = bands.length, w = Math.max(1, Math.round(rawMax / k));
+    bands.forEach((b, i) => { b.min = i < k - 1 ? String(Math.max(0, rawMax - (i + 1) * w)) : ''; });
+    return bands;
+  }
+  function parseItems(text) {
+    const items = [], errors = [];
+    const t = String(text || '').trim(); if (!t) return { items, errors };
+    for (const part of t.split(/[,\n;]+/).map(x => x.trim()).filter(Boolean)) {
+      const m = /^(?:문항\s*)?(\d+(?:-\d+)?)\s*(?:번)?\s*[:=\s]\s*([\d.]+)\s*점?$/.exec(part);
+      if (!m || !Core.parse(m[2])) { errors.push(`문항 배점 "${part}"을(를) 읽을 수 없습니다. 예: 1-1:3`); continue; }
+      if (items.some(x => x.id === m[1])) errors.push(`문항 ${m[1]}이(가) 두 번 적혀 있습니다.`);
+      items.push({ id: m[1], pts: m[2] });
+    }
+    return { items, errors };
+  }
+  function check(cfg, comp) {
+    const errors = [], warns = [];
+    const rawMax = Core.parse(cfg.rawMax);
+    if (!rawMax || Core.cmp(rawMax, Core.F(0n)) <= 0) errors.push('원점수 만점이 올바르지 않습니다.');
+    const { items, errors: ie } = parseItems(cfg.items); errors.push(...ie);
+    if (items.length && rawMax && !ie.length) {
+      const sum = items.reduce((a, x) => Core.add(a, Core.parse(x.pts)), Core.F(0n));
+      if (Core.cmp(sum, rawMax) !== 0) errors.push(`문항 배점 합계 ${Core.fmt(sum, 1)}점이 원점수 만점 ${cfg.rawMax}점과 다릅니다.`);
+    }
+    if (cfg.mode === 'band') {
+      const b = cfg.bands || [];
+      if (b.length < 2) errors.push('급간은 2개 이상이어야 합니다.');
+      const names = new Set();
+      b.forEach((x, i) => {
+        if (!x.name.trim()) errors.push(`${i + 1}번째 등급 이름이 비어 있습니다.`);
+        if (names.has(x.name.trim())) errors.push(`등급 "${x.name}"이(가) 두 번 있습니다.`); names.add(x.name.trim());
+        if (!Core.parse(x.score)) errors.push(`등급 ${x.name}의 반영 점수가 숫자가 아닙니다.`);
+        if (i < b.length - 1 && !Core.parse(x.min)) errors.push(`등급 ${x.name}의 원점수 하한이 숫자가 아닙니다.`);
+        if (i > 0 && Core.parse(x.score) && Core.parse(b[i - 1].score) && Core.cmp(Core.parse(x.score), Core.parse(b[i - 1].score)) >= 0) errors.push(`등급 ${x.name}의 반영 점수는 위 등급보다 낮아야 합니다.`);
+        if (i > 0 && i < b.length - 1 && Core.parse(x.min) && Core.parse(b[i - 1].min) && Core.cmp(Core.parse(x.min), Core.parse(b[i - 1].min)) >= 0) errors.push(`등급 ${x.name}의 원점수 하한은 위 등급보다 낮아야 합니다.`);
+      });
+      if (rawMax && b[0] && Core.parse(b[0].min) && Core.cmp(Core.parse(b[0].min), rawMax) > 0) errors.push('최고 등급의 원점수 하한이 만점보다 큽니다.');
+      if (!Core.parse(cfg.absentScore) && cfg.absentScore !== '0') errors.push(`${cfg.absentName || '미응시'} 점수가 숫자가 아닙니다.`);
+      const top = b[0] && Core.parse(b[0].score);
+      if (top && comp && Core.parse(comp.max) && Core.cmp(top, Core.parse(comp.max)) !== 0) warns.push(`최고 등급 점수 ${b[0].score}점과 평가 계획의 만점 ${comp.max}점이 다릅니다. ① 기초 설정에서 만점을 ${b[0].score}(으)로 맞추세요.`);
+    } else if (rawMax && comp && Core.parse(comp.max) && Core.cmp(rawMax, Core.parse(comp.max)) !== 0) warns.push(`원점수 만점 ${cfg.rawMax}점과 평가 계획의 만점 ${comp.max}점이 다릅니다.`);
+    if (cfg.target && !Core.parse(cfg.target)) errors.push('목표 평균이 숫자가 아닙니다.');
+    return { errors, warns, items };
+  }
+  const isAbsent = (cfg, v) => { const t = nz(v); return t !== '' && (t === nz(cfg.absentName) || ABSENT.includes(t)); };
+  // 원점수 → {band, score}. 원점수는 글자 그대로 받는다.
+  function convert(cfg, raw) {
+    if (isAbsent(cfg, raw)) return { absent: true, band: cfg.mode === 'band' ? (cfg.absentName || '미응시') : '', score: cfg.mode === 'band' ? cfg.absentScore : '0' };
+    const r = Core.parse(raw); if (!r) return null;
+    if (cfg.mode !== 'band') return { band: '', score: Xlsx.normNum(Core.fmt(r, 4)) };
+    const b = cfg.bands;
+    for (let i = 0; i < b.length - 1; i++) if (Core.cmp(r, Core.parse(b[i].min)) >= 0) return { band: b[i].name, score: b[i].score };
+    return { band: b[b.length - 1].name, score: b[b.length - 1].score };
+  }
+  function summary(cfg, raws) {
+    const out = { n: 0, sum: 0, counts: {} };
+    for (const raw of raws) { const c = convert(cfg, raw); if (!c) continue; out.n++; out.sum += Number(c.score); const k = c.band || '점수'; out.counts[k] = (out.counts[k] || 0) + 1; }
+    out.mean = out.n ? out.sum / out.n : null; return out;
+  }
+  // 목표 평균에 가장 가까운 "같은 간격" 급간을 찾는다. 하한은 정수.
+  function suggest(cfg, raws, target) {
+    const rawMax = Number(cfg.rawMax), k = cfg.bands.length, tg = Number(target);
+    if (!(rawMax > 0) || k < 2 || !isFinite(tg)) return [];
+    const cand = [];
+    const wMin = Math.max(1, Math.floor(rawMax / (k + 3))), wMax = Math.ceil(rawMax / (k - 1));
+    // 최고 등급도 다른 등급만큼의 폭을 갖게 한다(만점 근처만 A가 되는 급간 방지)
+    for (let w = wMin; w <= wMax; w++) for (let t = Math.floor(rawMax - w + 1); t - (k - 2) * w >= 1; t--) {
+      const bands = cfg.bands.map((b, i) => ({ ...b, min: i < k - 1 ? String(t - i * w) : '' }));
+      const s = summary({ ...cfg, bands }, raws);
+      if (s.mean == null) continue;
+      cand.push({ bands, mean: s.mean, counts: s.counts, w, t, d: Math.abs(s.mean - tg) });
+    }
+    const ideal = rawMax / k;
+    cand.sort((a, b) => a.d - b.d || Math.abs(a.w - ideal) - Math.abs(b.w - ideal) || b.t - a.t);
+    const out = [], seen = new Set();
+    for (const c of cand) { const key = c.mean.toFixed(3); if (seen.has(key)) continue; seen.add(key); out.push(c); if (out.length === 3) break; }
+    return out;
+  }
+
+  // 채점 결과 엑셀 검사. 반환: {rows, errors(파일을 못 받는 문제), warns}
+  function readResult(book, cfg, P, fileName) {
+    const errors = [], warns = [], rows = [];
+    const sh = book.sheets.find(s => nz(s.name) === '채점결과') || book.sheets[0];
+    let hr = 0;
+    for (let r = 1; r <= Math.min(sh.maxRow, 15) && !hr; r++) for (let c = 1; c <= sh.maxCol; c++) if (['원점수', '반영점수'].includes(nz(sh.at(r, c)))) { hr = r; break; }
+    if (!hr) return { rows, errors: [`${fileName}: "원점수" 머리글을 찾지 못했습니다. 채점결과 시트의 머리글 줄에 "원점수" 칸이 있어야 합니다.`], warns };
+    const col = {}, itemCols = [];
+    for (let c = 1; c <= sh.maxCol; c++) {
+      const h = nz(sh.at(hr, c)); if (!h) continue;
+      const m = /^(?:문항)?(\d+(?:-\d+)?)(?:번)?$/.exec(h);
+      if (m) itemCols.push({ id: m[1], c }); else col[h] = c;
+    }
+    const need = cfg.mode === 'band' ? ['원점수'] : ['원점수'];
+    for (const n of need) if (!col[n]) errors.push(`"${n}" 칸이 없습니다.`);
+    if (!col['임시번호'] && !col['학번'] && !(col['반'] && col['번호'])) errors.push('학생을 알아볼 칸이 없습니다. "임시번호" 또는 "반"과 "번호" 칸이 있어야 합니다.');
+    const { items } = parseItems(cfg.items);
+    if (items.length) {
+      const missing = items.filter(x => !itemCols.some(y => y.id === x.id)).map(x => x.id);
+      const extra = itemCols.filter(y => !items.some(x => x.id === y.id)).map(y => y.id);
+      if (missing.length) errors.push(`문항 칸이 빠졌습니다: ${missing.join(', ')}`);
+      if (extra.length) errors.push(`평가 설정에 없는 문항 칸이 있습니다: ${extra.join(', ')}`);
+    }
+    if (errors.length) return { rows, errors: errors.map(e => `${fileName}: ${e}`), warns };
+    const get = (r, name) => col[name] ? sh.text(r, col[name]).trim() : '';
+    const rawMax = Core.parse(cfg.rawMax), seen = new Map();
+    for (let r = hr + 1; r <= sh.maxRow; r++) {
+      const vals = []; for (let c = 1; c <= sh.maxCol; c++) vals.push(sh.text(r, c).trim());
+      if (vals.every(v => v === '')) continue;
+      const at = `${r}행`;
+      const code = get(r, '임시번호'), sidRaw = get(r, '학번'), cls = get(r, '반').replace(/반$/, ''), num = get(r, '번호').replace(/번$/, '');
+      let s = null, who = '';
+      if (code) { s = P.students.find(x => x.code === code); who = code; if (!s) { errors.push(`${at}: 임시번호 ${code}은(는) 명단에 없습니다.`); continue; } }
+      else if (/^\d{5}$/.test(sidRaw)) { s = P.students.find(x => x.sid === sidRaw); who = sidRaw; if (!s) { errors.push(`${at}: 학번 ${sidRaw}은(는) 명단에 없습니다.`); continue; } }
+      else if (/^\d+$/.test(cls) && /^\d+$/.test(num)) { s = findStu(cls, num); who = `${+cls}반 ${+num}번`; if (!s) { errors.push(`${at}: ${who}은(는) 명단에 없습니다. 답안지의 반·번호를 다시 확인하세요.`); continue; } }
+      else { errors.push(`${at}: 어느 학생인지 알 수 없습니다(임시번호나 반·번호가 비어 있음).`); continue; }
+      if (seen.has(s.sid)) { errors.push(`${at}: ${who}이(가) ${seen.get(s.sid)}에도 있습니다(중복).`); continue; }
+      seen.set(s.sid, at);
+      const raw = get(r, '원점수');
+      const conv = convert(cfg, raw);
+      if (raw === '') { errors.push(`${at} ${who}: 원점수가 비어 있습니다. 수식을 썼다면 값으로 바꿔 저장해야 합니다.`); continue; }
+      if (!conv) { errors.push(`${at} ${who}: 원점수 "${raw}"은(는) 숫자나 "${cfg.absentName || '미응시'}"가 아닙니다.`); continue; }
+      const it = {}; let bad = false;
+      if (!conv.absent) {
+        const rv = Core.parse(raw);
+        if (Core.cmp(rv, Core.F(0n)) < 0 || (rawMax && Core.cmp(rv, rawMax) > 0)) { errors.push(`${at} ${who}: 원점수 ${raw}이(가) 0~${cfg.rawMax} 범위를 벗어납니다.`); bad = true; }
+        if (itemCols.length) {
+          let sum = Core.F(0n);
+          for (const ic of itemCols) {
+            const v = sh.text(r, ic.c).trim(); it[ic.id] = v;
+            if (v === '') { errors.push(`${at} ${who}: ${ic.id}번 점수가 비어 있습니다(0점이면 0으로 적기).`); bad = true; continue; }
+            const f = Core.parse(v); if (!f) { errors.push(`${at} ${who}: ${ic.id}번 점수 "${v}"이(가) 숫자가 아닙니다.`); bad = true; continue; }
+            const pts = items.find(x => x.id === ic.id);
+            if (pts && (Core.cmp(f, Core.parse(pts.pts)) > 0 || Core.cmp(f, Core.F(0n)) < 0)) { errors.push(`${at} ${who}: ${ic.id}번 ${v}점이 배점 ${pts.pts}점을 넘습니다.`); bad = true; }
+            sum = Core.add(sum, f);
+          }
+          if (!bad && Core.cmp(sum, rv) !== 0) { errors.push(`${at} ${who}: 문항 점수 합 ${Core.fmt(sum, 2).replace(/\.?0+$/, '')}과 원점수 ${raw}이(가) 다릅니다.`); bad = true; }
+        }
+      }
+      if (bad) continue;
+      const flags = [];
+      const ck = get(r, '확인필요'); if (ck) flags.push('Claude 표시: ' + ck);
+      const nameRead = get(r, '이름');
+      if (nameRead && s.name && nz(nameRead) !== nz(s.name)) flags.push(`답안 이름 "${nameRead}" ≠ 명단 이름 "${s.name}"`);
+      const bandF = get(r, '등급'), scoreF = get(r, '반영점수');
+      if (cfg.mode === 'band' && bandF && nz(bandF) !== nz(conv.band)) warns.push(`${at} ${who}: 파일의 등급 ${bandF} → 지금 급간 기준으로는 ${conv.band}. 프로그램 기준으로 계산합니다.`);
+      else if (scoreF && Core.parse(scoreF) && Core.parse(conv.score) && Core.cmp(Core.parse(scoreF), Core.parse(conv.score)) !== 0) warns.push(`${at} ${who}: 파일의 반영점수 ${scoreF} → 프로그램 계산 ${conv.score}.`);
+      rows.push({ sid: s.sid, raw, items: it, nameRead, reason: get(r, '감점사유'), tip: get(r, '보완하면좋을점'), read: get(r, '판독메모'), note: get(r, '비고'), flags });
+    }
+    if (!rows.length && !errors.length) errors.push(`${fileName}: 학생 줄이 없습니다.`);
+    return { rows, errors, warns };
+  }
+
+  // 1차·2차 채점 비교: 원점수가 다른 학생
+  function compare(runs) {
+    if (runs.length < 2) return {};
+    const out = {}, [a, b] = runs, mb = new Map(b.rows.map(r => [r.sid, r]));
+    for (const r of a.rows) { const o = mb.get(r.sid); if (o && nz(o.raw) !== nz(r.raw)) out[r.sid] = o.raw; }
+    return out;
+  }
+
+  // 제출물(엑셀)에서 학번·본문 칸을 찾아 가명 처리한 글로 바꾼다.
+  function readSubmissions(book) {
+    const sh = book.sheets[0];
+    let hr = 0;
+    for (let r = 1; r <= Math.min(sh.maxRow, 10) && !hr; r++) for (let c = 1; c <= sh.maxCol; c++) if (nz(sh.at(r, c)) === '학번') { hr = r; break; }
+    if (!hr) return { error: '첫 시트에서 "학번" 머리글을 찾지 못했습니다.' };
+    const head = []; for (let c = 1; c <= sh.maxCol; c++) head.push(nz(sh.at(hr, c)));
+    const ci = n => head.indexOf(n) + 1;
+    const cSid = ci('학번'), cName = ci('이름') || ci('성명');
+    const textCols = ['제목', '글내용(통합)', '글내용', '내용', '본문', '보고서', '활동요약(자기평가)', '활동요약', '분류'].map(n => ({ n, c: ci(n) })).filter(x => x.c);
+    if (!textCols.some(x => /내용|본문|보고서/.test(x.n))) return { error: '본문 칸(글내용, 내용, 본문, 보고서 중 하나)을 찾지 못했습니다.' };
+    const list = [];
+    for (let r = hr + 1; r <= sh.maxRow; r++) {
+      const sid = sh.text(r, cSid).trim(); if (!sid) continue;
+      list.push({ r, sid, name: cName ? sh.text(r, cName).trim() : '', parts: textCols.map(x => ({ n: x.n.replace(/\(.*\)/, ''), v: sh.text(r, x.c).trim() })).filter(x => x.v) });
+    }
+    return { list, cols: textCols.map(x => x.n) };
+  }
+  function mask(text, names, sids) {
+    let t = String(text);
+    for (const n of names) if (n && n.length >= 2) t = t.split(n).join('○○○');
+    for (const s of sids) if (s) t = t.split(s).join('#####');
+    return t.replace(/\b\d{2}-\d{5}\b/g, '##-#####');
+  }
+
+  return { defaults, equalCuts, parseItems, check, convert, summary, suggest, readResult, compare, readSubmissions, mask, isAbsent };
+})();
+//</PERF>
+</script>
+
+<script>
 // ───────────── 화면 ─────────────
 const KEY = 'gyogwa-v1';
 const $ = (s, el = document) => el.querySelector(s);
@@ -939,7 +1142,7 @@ async function readText(file) {
 }
 const fileTag = () => [P.gradeYear && P.gradeYear + '학년', P.subject].filter(Boolean).join('_') || '과목';
 
-const TABS = [['setup', '① 기초 설정'], ['import', '② 나이스 파일 불러오기'], ['roster', '③ 명단'], ['scores', '④ 점수 입력'], ['result', '⑤ 결과'], ['analysis', '⑥ 분석'], ['export', '⑦ 나이스 업로드 파일'], ['pseudo', '⑧ 가명 처리'], ['file', '⑨ 저장·불러오기']];
+const TABS = [['setup', '① 기초 설정'], ['import', '② 나이스 파일 불러오기'], ['roster', '③ 명단'], ['scores', '④ 점수 입력'], ['result', '⑤ 결과'], ['analysis', '⑥ 분석'], ['perf', '⑦ 수행평가 출제·채점'], ['export', '⑧ 나이스 업로드 파일'], ['pseudo', '⑨ 가명 처리'], ['file', '⑩ 저장·불러오기']];
 const pad2 = n => String(n).padStart(2, '0');
 const numOf = s => s.num || (/^\d{5}$/.test(s.sid) ? String(+s.sid.slice(3)) : '');
 const findStu = (cls, num) => P.students.find(s => String(+s.cls) === String(+cls) && String(+numOf(s)) === String(+num));
@@ -1424,7 +1627,375 @@ VIEW.analysis = () => {
   };
 };
 
-// ⑦ 나이스 업로드 파일
+// ───────── 수행평가 출제·채점 ─────────
+const STYLE_RULES = `## 글쓰기 규칙 (채점 기준, 감점 사유, 안내문 모두)
+
+교사가 직접 쓴 기록처럼 쓴다. AI가 쓴 티가 나면 안 된다. 학생이나 학부모가 이의를 제기해도 답할 수 있을 만큼 구체적으로 쓴다.
+
+- 끝맺음은 "~함", "~음", "~없음", "~그침", "~아쉬움" 같은 개조식으로 쓴다. 안내문은 학생에게 하는 말이므로 "~합니다", "~하세요"로 쓴다.
+- 쓰지 않는 말: 핵심, 역량, 심층, 종합적으로, 체계적으로, 다각도로, 탁월한, 매우, 뛰어난, 전반적으로 우수하나, ~하는 것이 중요하다, ~을 통해(남발), ~하기 바랍니다, ~하면 더 좋은 ~이 될 것입니다.
+- 굵은 글씨, 이모지, 따옴표 남발, 영어 섞기, 항목마다 똑같은 길이·똑같은 틀로 맞춘 문장, 무엇이든 세 개씩 늘어놓는 버릇을 피한다.
+- 채점 기준은 학교에서 쓰는 채점 기준표처럼 쓴다. 표로 정리하고, "~한 경우 1점 감점"처럼 조건과 점수를 짧게 적는다. 기준을 만든 이유나 평가 철학 같은 설명은 쓰지 않는다.
+
+### 감점 사유
+- 2~3문장. 감점이 있으면 끝에 "-2점."처럼 감점 크기를 적는다.
+- 그 학생 답안의 실제 내용을 넣는다: 학생이 쓴 식, 수치, 틀린 표현, 빠진 단위, 주제, 분량(예: "약 1,600자").
+- 감점이 없으면 잘한 점 한 문장과 "감점 없음."
+- 아쉬우나 깎지 않았으면 "~은 아쉬우나 감점하지 않음."이라고 적는다. 기준을 일관되게 적용했다는 근거가 된다.
+- 같은 이유로 깎았어도 학생 답안의 내용을 넣어 다르게 쓴다.
+
+### 교사가 실제로 쓴 예시
+- 운동량·충격량 관계로 에어백과 크럼플 존 원리를 정확히 설명했으나 기본 원리 설명에 머무름. 충돌 시간 변화에 따른 평균 힘 비교 같은 수치 분석이 없고, 분량도 약 1,900자로 짧은 편임.
+- 시뮬레이션 조건(1kg, 10m, 시간 간격 4종)을 설정했으나 실제 계산 결과나 시간 간격별 에너지 오차값을 제시하지 않아 계획 단계에 그침. 참고 자료 표기 없음.
+- 파동 간섭 원리를 정확히 설명하고 창문·덕트 적용 연구까지 찾아봄. 사례가 이어폰 위주인 점은 아쉬우나 감점할 정도는 아님.`;
+
+const KIND_NAME = { hand: '서술형(손글씨 답안)', report: '보고서·글(엑셀로 제출)', other: '기타' };
+
+function perfInstructions(comp, cfg, mode) {
+  const items = Perf.parseItems(cfg.items).items;
+  const title = [P.year && P.year + '학년도', P.semester && P.semester + '학기', P.gradeYear && P.gradeYear + '학년', P.subject].filter(Boolean).join(' ');
+  const bandLine = cfg.mode === 'band'
+    ? cfg.bands.map((b, i) => i < cfg.bands.length - 1 ? `${b.name} ${b.min}점 이상 → ${b.score}점` : `${b.name} ${cfg.bands[i - 1].min}점 미만 → ${b.score}점`).join(', ') + `, ${cfg.absentName || '미응시'} → ${cfg.absentScore}점`
+    : '원점수를 그대로 반영함';
+  const target = cfg.target ? `${cfg.target}점 (반영 점수 기준${cfg.mode === 'band' ? `, 만점 ${cfg.bands[0].score}점` : `, 만점 ${cfg.rawMax}점`})` : '정하지 않음';
+  const hand = cfg.kind === 'hand', report = cfg.kind === 'report';
+  const L = [];
+  L.push(`# ${P.subject} ${comp.name} ${mode === 'make' ? '출제' : '채점'} 작업 지시`, '');
+  L.push('교과관리 프로그램이 만든 파일입니다. 이 폴더 안의 파일로 작업하고 결과도 이 폴더에 저장합니다. 계산(합계, 환산, 평균)은 직접 검산하고, 확실하지 않은 것은 지어내지 말고 교사에게 묻습니다.', '');
+  L.push('## 평가 정보', '');
+  L.push(`- 과목: ${title}`);
+  L.push(`- 평가: ${comp.name} — ${KIND_NAME[cfg.kind]}`);
+  L.push(`- 원점수 만점: ${cfg.rawMax}점`);
+  L.push(`- 원점수 → 수행평가 반영 점수: ${bandLine}`);
+  L.push(`- 교사가 원하는 평균: ${target}`);
+  L.push(`- 문항 배점: ${items.length ? items.map(x => `${x.id} ${x.pts}점`).join(', ') : '정해 두지 않음(시험지·과제에 적힌 배점을 따름)'}`);
+  if (cfg.note.trim()) L.push(`- 교사 메모: ${cfg.note.trim().replace(/\n/g, ' / ')}`);
+  L.push('');
+  L.push('## 이 폴더의 파일', '');
+  L.push('- 평가정보.json: 위 평가 정보(프로그램이 읽는 형식)');
+  if (mode === 'grade') {
+    L.push(hand ? '- 명단.csv: 채점할 학생의 반·번호(이름 없음)' : '- 명단.csv: 채점할 학생의 임시번호(이름·학번 대신 쓰는 번호)');
+    if (hand) L.push('- 답안 스캔: 교사가 이 폴더에 넣은 PDF·사진 파일(채팅에 첨부했다면 그것)');
+    if (report) L.push('- 제출물_가명.md: 학생 제출물. 이름과 학번은 지우고 임시번호를 붙였음');
+    L.push('- 채점기준.md: 출제 때 만들었으면 그것을 쓰고, 없으면 1단계에서 만든다');
+  } else L.push('- 자료 폴더나 채팅에 첨부한 교과서·학습지: 출제 범위');
+  L.push('');
+
+  if (mode === 'make') {
+    L.push('## 할 일', '');
+    L.push(`1. 교사에게 출제 범위(단원, 성취기준)와 자료를 확인한다. 자료에 없는 내용으로 출제하지 않는다.`);
+    if (hand) {
+      L.push(`2. 서술형 문항을 만든다. 문항마다 배점을 "풀이 n점, 결과 n점"처럼 나누어 적고, 배점 합이 ${cfg.rawMax}점이 되게 한다.`);
+      L.push('3. 문항마다 모범 답안을 직접 풀어 확인한다. 답이 하나로 정해지지 않거나 조건이 부족한 문항은 고친다.');
+    } else {
+      L.push('2. 과제안내문.md를 만든다(학생 배부용): 과제 내용, 제출 형식과 분량, 제출 기한 칸(비워 둠), 평가 요소와 배점.');
+    }
+    L.push(`${hand ? 4 : 3}. 채점기준.md를 만든다.`);
+    L.push(hand ? '   - 문항별 표: | 문항 | 배점(풀이/결과) | 정답 | 인정하는 답 | 부분 점수 | 감점 |' : '   - 평가 요소별 표: | 평가 요소 | 배점 | 상 | 중 | 하 | 감점 |  (수준별 점수와 판단 조건을 구체적으로)');
+    L.push('   - 감점은 학생이 실제로 할 만한 실수로 정한다(단위 누락, 부호 오류, 식은 맞고 계산 실수, 결론만 쓰고 근거 없음, 출처 표기 없음 등).');
+    if (cfg.target) L.push(`   - 목표 평균 ${cfg.target}점이 나오도록 난이도를 배분한다. 쉬운 문항·요소와 어려운 것의 비율을 정하고, 각 문항의 예상 정답률을 채점기준.md 끝에 "예상 난이도" 표로 적는다(교사 확인용).`);
+    L.push(`${hand ? 5 : 4}. 다 만들면 채팅에 요약을 보여 주고 교사의 확인을 받는다. 교사가 고치라고 하면 고친다.`);
+    if (hand) L.push(`${6}. 확인이 끝나면 시험지.md(학생 배부용, 문항과 배점만)도 만든다.`);
+    L.push('');
+  } else {
+    L.push('## 1단계: 채점 기준 확인', '');
+    L.push('1. 채점기준.md가 있으면 그대로 쓴다. 없으면 만든다.');
+    if (hand) {
+      L.push('   - 답안 스캔의 문제를 직접 풀어 정답과 풀이를 확인한다.');
+      L.push('   - 문항별 표: | 문항 | 배점(풀이/결과) | 정답 | 인정하는 답 | 부분 점수 | 감점 |');
+      L.push('   - 시험지에 적힌 주의 사항(예: "풀이나 결과가 각각 일부분만 옳은 경우 부분 점수 없음")은 그대로 따른다.');
+    } else {
+      L.push('   - 평가 요소별 표: | 평가 요소 | 배점 | 상 | 중 | 하 | 감점 |');
+    }
+    L.push('   - 감점은 학생이 실제로 할 만한 실수로 정한다. 답안 몇 장을 먼저 훑어보고 실제로 나온 오답 유형을 기준에 넣는다.');
+    if (cfg.target) L.push(`   - 목표 평균 ${cfg.target}점을 고려해 부분 점수 인정 범위와 감점 크기를 정한다. 정답·오답 판정 자체는 목표 평균 때문에 바꾸지 않는다.`);
+    L.push('2. 기준을 새로 만들었으면 채팅에 요약을 보여 주고 교사 확인을 받은 뒤 2단계로 간다.', '');
+    L.push('## 2단계: 채점', '');
+    if (hand) {
+      L.push('- 답안지 위쪽의 반·번호·이름을 읽어 명단.csv의 반·번호와 맞춘다. 명단에 없거나 글씨를 알아보기 어려우면 "확인 필요"에 이유를 적는다.');
+      L.push('- 손글씨를 읽어 문항별 점수를 매긴다. 알아보기 어려운 글자가 점수에 영향을 주면 "판독 메모"에 어떻게 읽었는지 적고 "확인 필요"에 표시한다.');
+      L.push('- 여백에 쓴 연습은 채점하지 않는다. 지우고 다시 쓴 답은 마지막 답을 채점한다.');
+    } else {
+      L.push('- 제출물을 한 명씩 끝까지 읽고 기준에 맞춰 채점한다.');
+      L.push('- 표절 의심, 공동 작성 표기, 주제가 과제와 다름 같은 경우는 임의로 결론 내지 말고 "확인 필요"에 이유를 적는다.');
+    }
+    L.push('- 같은 수준의 실수에는 모든 학생에게 같은 감점을 준다. 기준에 없는 경우가 나오면 기준을 먼저 보완하고(채점기준.md에 추가), 이미 채점한 학생도 같은 기준으로 다시 맞춘다.', '');
+    if (cfg.target) {
+      L.push('## 3단계: 평균 점검', '');
+      L.push(`- 위 환산표로 반영 점수를 구해 평균을 낸다. 목표 ${cfg.target}점과 1점 넘게 차이 나면:`);
+      L.push('  - 학생 한 명 한 명의 점수를 손대지 않는다. 채점 기준의 부분 점수 인정 범위나 감점 크기를 조정하고 전원을 다시 채점한다.');
+      L.push('  - 조정 내용을 채점기준.md 끝 "조정 내역"에 적는다(무엇을, 왜, 평균이 얼마에서 얼마로).');
+      L.push('  - 기준을 무리하게 바꿔야만 맞출 수 있으면 맞추지 말고 그대로 둔 채 교사에게 알린다. 급간 조정은 프로그램이 한다.', '');
+    }
+    L.push(`## ${cfg.target ? 4 : 3}단계: 결과 파일`, '');
+    L.push('채점결과.xlsx를 만든다. 시트 이름 "채점결과", 1행이 머리글, 2행부터 한 학생 한 줄.', '');
+    const idCols = hand ? '반 | 번호 | 이름' : '임시번호';
+    const itemCols = items.length ? items.map(x => x.id).join(' | ') + ' | ' : '(문항별 점수 칸: 1-1, 1-2 …) | ';
+    L.push(`| ${idCols} | ${itemCols}원점수 | 등급 | 반영점수 | 감점 사유 | ${hand ? '판독 메모' : '보완하면 좋을 점'} | 확인 필요 |`, '');
+    L.push('- 모든 칸은 값으로 적는다. 수식은 쓰지 않는다(프로그램이 수식 결과를 읽지 못함).');
+    L.push(`- 문항 칸 머리글은 문항 번호 그대로 쓴다(${items.length ? items.slice(0, 3).map(x => x.id).join(', ') : '1-1, 1-2'} …). 원점수 = 문항 점수의 합. 0점인 문항은 0으로 적는다.`);
+    L.push(`- ${hand ? '응시하지 않은 학생' : '제출하지 않은 학생'}은 원점수 칸에 "${cfg.absentName || '미응시'}"라고 쓰고 문항 칸은 비운다.`);
+    if (!hand) L.push('- 보완하면 좋을 점: 학생이 바로 해 볼 수 있는 행동 한 줄(예: "충돌 시간을 0.01초와 0.1초로 가정해 평균 힘을 비교하는 계산 추가").');
+    L.push('- 확인 필요: 문제가 없으면 비우고, 있으면 이유를 짧게 적는다.');
+    L.push('- 재확인용 두 번째 채점을 요청받으면 첫 결과를 보지 않고 처음부터 다시 채점해 채점결과_2.xlsx로 따로 저장한다.');
+    L.push('- 다 만들면 교사에게 "프로그램에서 결과 불러오기를 누르세요"라고 알린다. 프로그램이 검사에서 걸린 내용을 검사결과.txt로 남기면, 그 내용대로 고쳐 다시 저장한다.', '');
+    if (report) L.push('제출물에 이름·학번은 없다. 혹시 본문에서 학생을 알아볼 수 있는 정보를 보더라도 결과 파일에 옮겨 적지 않는다.', '');
+  }
+  L.push(STYLE_RULES);
+  return L.join('\n');
+}
+
+// 작업 폴더: File System Access API. 폴더 핸들은 IndexedDB에 보관한다.
+const WorkDir = {
+  supported: typeof window.showDirectoryPicker === 'function',
+  override: null, // 시험용
+  idb(mode, fn) {
+    return new Promise((res, rej) => {
+      const rq = indexedDB.open('gyogwa-fs', 1);
+      rq.onupgradeneeded = () => rq.result.createObjectStore('h');
+      rq.onerror = () => rej(rq.error);
+      rq.onsuccess = () => { const tx = rq.result.transaction('h', mode); const r = fn(tx.objectStore('h')); tx.oncomplete = () => res(r && r.result); tx.onerror = () => rej(tx.error); };
+    });
+  },
+  async saved() { if (this.override) return this.override; try { return await this.idb('readonly', s => s.get('root')); } catch (e) { return null; } },
+  async pick() { const h = await window.showDirectoryPicker({ id: 'gyogwa', mode: 'readwrite' }); await this.idb('readwrite', s => s.put(h, 'root')); return h; },
+  async root() {
+    const h = await this.saved(); if (!h) return null;
+    if (h.queryPermission && (await h.queryPermission({ mode: 'readwrite' })) !== 'granted' && (await h.requestPermission({ mode: 'readwrite' })) !== 'granted') throw new Error('작업 폴더를 쓸 권한이 없습니다. 다시 허용해 주세요.');
+    return h;
+  },
+  folderName(comp) { return [P.gradeYear && P.gradeYear + '학년', P.subject, comp.name].filter(Boolean).join('_').replace(/[\\/:*?"<>|]/g, '_'); },
+  async sub(comp) { const r = await this.root(); if (!r) throw new Error('작업 폴더를 먼저 정하세요.'); return r.getDirectoryHandle(this.folderName(comp), { create: true }); },
+  async write(dir, name, data) { const fh = await dir.getFileHandle(name, { create: true }); const w = await fh.createWritable(); await w.write(data); await w.close(); },
+  async list(dir) { const out = []; for await (const [n, h] of dir.entries()) if (h.kind === 'file') out.push(n); return out.sort(); },
+  async read(dir, name) { return (await (await dir.getFileHandle(name)).getFile()); },
+};
+
+const perfUI = { cid: null, runs: [], sub: null, msg: '' };
+const perfOf = cid => { (P.perf ||= {}); const c = P.components.find(x => x.id === cid); return (P.perf[cid] ||= { cfg: Perf.defaults(c), runs: [], confirmed: {} }); };
+
+function perfTargets(cfg) {
+  const sel = (cfg.classes || []).map(String);
+  return P.students.filter(s => !Object.values(s.scores || {}).some(v => Core.classify(String(v)) === 'removed') && (!sel.length || sel.includes(String(+s.cls))));
+}
+
+async function perfFiles(comp, mode) {
+  const st = perfOf(comp.id), cfg = st.cfg, hand = cfg.kind === 'hand';
+  const ch = Perf.check(cfg, comp); if (ch.errors.length) throw new Error('평가 설정을 먼저 고치세요: ' + ch.errors[0]);
+  const files = {};
+  files[mode === 'make' ? '출제지시.md' : '채점지시.md'] = perfInstructions(comp, cfg, mode);
+  files['평가정보.json'] = JSON.stringify({ 과목: P.subject, 학년: P.gradeYear, 학년도: P.year, 학기: P.semester, 평가: comp.name, 종류: KIND_NAME[cfg.kind], 원점수만점: cfg.rawMax, 점수방식: cfg.mode === 'band' ? '급간 환산' : '원점수 그대로',
+    급간: cfg.mode === 'band' ? cfg.bands.map((b, i) => ({ 등급: b.name, 원점수이상: i < cfg.bands.length - 1 ? b.min : null, 반영점수: b.score })) : null, 미응시: { 표기: cfg.absentName, 점수: cfg.absentScore },
+    목표평균: cfg.target || null, 문항: Perf.parseItems(cfg.items).items.map(x => ({ 번호: x.id, 배점: x.pts })), 메모: cfg.note }, null, 2);
+  if (mode === 'grade') {
+    const tg = perfTargets(cfg);
+    if (!tg.length) throw new Error('채점할 학생이 없습니다. 명단과 대상 반을 확인하세요.');
+    if (!hand) {
+      if (tg.some(s => !s.code)) { const rnd = () => crypto.getRandomValues(new Uint32Array(1))[0] / 4294967296; Core.assignCodes(P.students, rnd); save(); }
+      files['명단.csv'] = '\ufeff' + Core.toCSV([['임시번호'], ...tg.map(s => [s.code]).sort((a, b) => a[0].localeCompare(b[0]))]);
+    } else files['명단.csv'] = '\ufeff' + Core.toCSV([['반', '번호'], ...tg.map(s => [String(+s.cls), numOf(s)]).sort((a, b) => a[0] - b[0] || a[1] - b[1])]);
+    if (cfg.kind === 'report') {
+      if (!perfUI.sub) throw new Error('제출물 파일을 먼저 고르세요.');
+      files['제출물_가명.md'] = perfUI.sub.md;
+    }
+  }
+  return files;
+}
+
+function buildMasked(list) {
+  const names = [...new Set([...P.students.map(s => s.name), ...list.map(x => x.name)].filter(n => n && n.length >= 2))].sort((a, b) => b.length - a.length);
+  const sids = [...new Set([...P.students.map(s => s.sid), ...list.map(x => x.sid)])];
+  const ids = []; const L = ['# 제출물 (이름·학번을 지우고 임시번호를 붙였음)', ''];
+  let n = 0, unknown = [], dup = [];
+  const byStu = new Map();
+  for (const x of list) { const s = P.students.find(y => y.sid === x.sid); if (!s) { unknown.push(x.sid); continue; } if (byStu.has(s.sid)) dup.push(x.sid); byStu.set(s.sid, { s, x }); }
+  const rnd = () => crypto.getRandomValues(new Uint32Array(1))[0] / 4294967296;
+  if ([...byStu.values()].some(v => !v.s.code)) { Core.assignCodes(P.students, rnd); save(); }
+  for (const { s, x } of [...byStu.values()].sort((a, b) => a.s.code.localeCompare(b.s.code))) {
+    L.push(`## ${s.code}`, '');
+    for (const p of x.parts) L.push(`### ${p.n}`, '', Perf.mask(p.v, names, sids), '');
+    ids.push(s.sid); n++;
+  }
+  return { md: L.join('\n'), n, unknown, dup, sids: ids };
+}
+
+VIEW.perf = () => {
+  const comps = P.components.filter(c => c.kind === '수행');
+  if (!comps.length) { $('#main').innerHTML = '<h2>수행평가 출제·채점</h2><p class="help">① 기초 설정에 수행평가가 없습니다.</p>'; return; }
+  if (!comps.some(c => c.id === perfUI.cid)) { perfUI.cid = comps[0].id; perfUI.runs = []; perfUI.sub = null; }
+  const comp = comps.find(c => c.id === perfUI.cid), st = perfOf(comp.id), cfg = st.cfg, ch = Perf.check(cfg, comp);
+  const classes = [...new Set(P.students.map(s => String(+s.cls)).filter(x => x !== 'NaN'))].sort((a, b) => a - b);
+  const sel = (cfg.classes || []).map(String);
+  const tg = perfTargets(cfg);
+  const runs = st.runs || [];
+  const main = runs[0], diff = Perf.compare(runs);
+  const raws = main ? main.rows.map(r => r.raw) : [];
+  const sm = main ? Perf.summary(cfg, raws) : null;
+  const sug = main && cfg.mode === 'band' && cfg.target ? Perf.suggest(cfg, raws, cfg.target) : [];
+  const f2 = x => x == null ? '-' : x.toFixed(2);
+  const bandRows = cfg.bands.map((b, i) => `<tr><td><input type="text" size="3" data-band="${i}" data-k="name" value="${esc(b.name)}"></td>
+      <td>${i < cfg.bands.length - 1 ? `<input type="text" size="4" data-band="${i}" data-k="min" value="${esc(b.min)}"> 이상` : `${esc(cfg.bands[i - 1]?.min ?? '')} 미만`}</td>
+      <td><input type="text" size="4" data-band="${i}" data-k="score" value="${esc(b.score)}"></td>
+      <td>${sm ? (sm.counts[b.name] || 0) + '명' : ''}</td></tr>`).join('');
+  const byStu = new Map(P.students.map(s => [s.sid, s]));
+  const confirmed = st.confirmed || {};
+  const tableRows = main ? main.rows.map((r, i) => {
+    const s = byStu.get(r.sid), c = Perf.convert(cfg, r.raw), flags = [...r.flags];
+    if (diff[r.sid] != null) flags.push(`2차 채점 ${diff[r.sid]}점과 다름`);
+    const cur = String(s?.scores?.[comp.id] ?? ''), done = confirmed[r.sid] && cur === String(confirmed[r.sid].score);
+    return `<tr style="${flags.length ? 'background:#fff7d6' : ''}">
+      <td>${flags.length ? `<input type="checkbox" data-ok="${r.sid}" ${perfUI.ok?.[r.sid] ? 'checked' : ''}>` : '✔'}</td>
+      <td>${esc(r.sid)}</td><td>${esc(clsNum(s))}</td><td>${esc(s?.name || '')}</td>${cfg.kind === 'hand' ? `<td>${esc(r.nameRead)}</td>` : ''}
+      <td><input type="text" size="4" data-raw="${i}" value="${esc(r.raw)}"></td><td>${esc(c?.band ?? '')}</td><td><b>${esc(c?.score ?? '?')}</b></td>
+      <td>${esc(cur)}${done ? ' <span style="color:var(--ok)">확정</span>' : ''}</td>
+      <td class="l" style="min-width:260px;white-space:normal">${esc(r.reason)}</td>
+      <td class="flag">${flags.map(esc).join('<br>')}</td></tr>`;
+  }).join('') : '';
+  const missing = main ? tg.filter(s => !main.rows.some(r => r.sid === s.sid)) : [];
+  $('#main').innerHTML = `
+    <h2>수행평가 출제·채점</h2>
+    <div class="row"><label>평가 <select id="pComp">${comps.map(c => `<option value="${c.id}" ${c.id === comp.id ? 'selected' : ''}>${esc(c.name)} (만점 ${esc(c.max)})</option>`).join('')}</select></label></div>
+    <p class="help">순서: ① 평가 설정 → ② 작업 폴더에 Claude 작업 자료 만들기 → ③ Claude 앱에서 한마디 → ④ 결과 불러오기(자동 검사) → ⑤ 확인하고 확정. 점수는 확정해야 성적에 들어갑니다.</p>
+
+    <div class="card"><h3>① 평가 설정</h3>
+      <div class="row">
+        <label>종류 <select data-p="kind">${Object.entries(KIND_NAME).map(([k, n]) => `<option value="${k}" ${cfg.kind === k ? 'selected' : ''}>${n}</option>`).join('')}</select></label>
+        <label>점수 방식 <select data-p="mode"><option value="band" ${cfg.mode === 'band' ? 'selected' : ''}>원점수를 급간으로 환산</option><option value="raw" ${cfg.mode === 'raw' ? 'selected' : ''}>원점수 그대로</option></select></label>
+        <label>원점수 만점 <input type="text" size="5" data-p="rawMax" value="${esc(cfg.rawMax)}"></label>
+        <label>교사가 원하는 평균(반영 점수) <input type="text" size="5" data-p="target" value="${esc(cfg.target)}" placeholder="예: 14"></label>
+      </div>
+      <div class="row"><label style="flex:1">문항 배점(선택) <input type="text" style="width:100%" data-p="items" value="${esc(cfg.items)}" placeholder="예: 1-1:3, 1-2:3, 1-3:2, 2-1:3 …  (적어 두면 문항별 점수까지 검산)"></label></div>
+      ${cfg.mode === 'band' ? `<table><thead><tr><th>등급</th><th>원점수</th><th>반영 점수</th><th>${sm ? '현재 결과' : ''}</th></tr></thead><tbody>${bandRows}
+        <tr><td><input type="text" size="5" data-p="absentName" value="${esc(cfg.absentName)}"></td><td>응시 안 함</td><td><input type="text" size="4" data-p="absentScore" value="${esc(cfg.absentScore)}"></td><td>${sm ? (sm.counts[cfg.absentName] || 0) + '명' : ''}</td></tr></tbody></table>
+        <div class="row"><button class="b" id="pAddBand">등급 추가</button><button class="b" id="pDelBand">마지막 등급 빼기</button><button class="b" id="pEqual">같은 간격으로 나누기</button></div>` : ''}
+      <div class="row"><span>대상 반</span>${classes.map(c => `<label><input type="checkbox" data-cls="${c}" ${!sel.length || sel.includes(c) ? 'checked' : ''}>${c}반</label>`).join('') || '<span class="muted">명단이 없습니다</span>'}<span class="muted">→ ${tg.length}명</span></div>
+      <div class="row"><label style="flex:1">교사 메모(Claude에 전달: 성취기준, 범위, 특별히 볼 점) <textarea data-p="note" style="width:100%;min-height:50px">${esc(cfg.note)}</textarea></label></div>
+      ${ch.errors.length ? `<div class="box err">${ch.errors.map(esc).join('<br>')}</div>` : ''}${ch.warns.length ? `<div class="box warn">${ch.warns.map(esc).join('<br>')}</div>` : ''}
+    </div>
+
+    <div class="card"><h3>② Claude 작업 자료 만들기</h3>
+      <div id="pFolder" class="muted">작업 폴더 확인 중…</div>
+      ${cfg.kind === 'report' ? `<div class="row"><span>제출물 엑셀(학번·본문 칸이 있는 파일)</span><input type="file" id="pSub" accept=".xlsx"></div>
+        ${perfUI.sub ? `<div class="box ${perfUI.sub.unknown.length ? 'warn' : 'ok'}">제출물 ${perfUI.sub.n}명을 가명 처리했습니다(이름·학번 → 임시번호, 본문 속 이름·학번도 지움).${perfUI.sub.unknown.length ? `<br>명단에 없는 제출자 ${perfUI.sub.unknown.length}명은 빠졌습니다: ${perfUI.sub.unknown.slice(0, 15).join(', ')} <button class="b" id="pAddUnknown">이 학생들을 명단에 추가</button>` : ''}${perfUI.sub.dup.length ? `<br>두 번 제출한 학생 ${perfUI.sub.dup.length}명은 아래쪽(나중) 것을 씁니다.` : ''}</div>` : ''}` : ''}
+      <div class="row"><button class="b" id="pMake">출제 작업 자료 만들기</button><button class="b p" id="pGrade">채점 작업 자료 만들기</button></div>
+      <div id="pSay"></div>
+    </div>
+
+    <div class="card"><h3>④ 결과 불러오기</h3>
+      <p class="help">Claude가 작업 폴더에 저장한 채점결과.xlsx(재확인용 채점결과_2.xlsx 포함)를 읽어 검사합니다. 걸린 내용은 작업 폴더의 검사결과.txt에도 적어 두므로 Claude에게 "검사결과 보고 고쳐 줘"라고 하면 됩니다.</p>
+      <div class="row"><button class="b p" id="pLoad">작업 폴더에서 불러오기</button><span class="muted">또는</span><input type="file" id="pFile" accept=".xlsx" multiple></div>
+      <div id="pOut">${perfUI.msg || ''}</div>
+    </div>
+
+    ${main ? `<div class="card"><h3>⑤ 확인하고 확정 <span class="muted" style="font-weight:normal">${esc(runs.map(r => r.name).join(' · '))}</span></h3>
+      <div class="stats"><div><b>${main.rows.length}</b>결과 인원</div><div><b>${f2(sm.mean)}</b>반영 점수 평균</div>${cfg.target ? `<div><b>${esc(cfg.target)}</b>목표 평균</div>` : ''}<div><b>${Object.keys(diff).length}</b>1·2차 불일치</div><div><b>${missing.length}</b>결과에 없는 대상 학생</div></div>
+      ${missing.length ? `<div class="box warn">결과에 없는 대상 학생: ${missing.slice(0, 30).map(s => esc(s.sid)).join(', ')}${missing.length > 30 ? ' …' : ''} — 이 학생들은 확정되지 않습니다.</div>` : ''}
+      ${sug.length ? `<h3>목표 평균에 맞춘 급간 제안</h3><p class="help">채점 기준은 그대로 두고 급간(원점수 하한)만 같은 간격으로 옮겨 본 결과입니다. 고른 급간은 위 표에 들어가며 언제든 고칠 수 있습니다.</p>
+        <table><thead><tr><th>평균</th>${cfg.bands.map(b => `<th>${esc(b.name)}</th>`).join('')}<th></th></tr></thead><tbody>
+        ${sug.map((x, i) => `<tr><td><b>${x.mean.toFixed(2)}</b></td>${x.bands.map((b, j) => `<td>${j < x.bands.length - 1 ? b.min + '↑' : ''} <span class="muted">${x.counts[b.name] || 0}명</span></td>`).join('')}<td><button class="b" data-sug="${i}">이 급간 쓰기</button></td></tr>`).join('')}</tbody></table>` : ''}
+      <p class="help">노란 줄은 확인이 필요한 학생입니다. 내용을 보고 체크해야 확정됩니다. 원점수는 이 표에서 고칠 수 있습니다(고친 값으로 등급·점수를 다시 계산).</p>
+      <div class="scroll" style="max-height:60vh"><table><thead><tr><th>확인</th><th>학번</th><th>반/번호</th><th>이름</th>${cfg.kind === 'hand' ? '<th>답안 이름</th>' : ''}<th>원점수</th><th>등급</th><th>반영 점수</th><th>지금 성적</th><th>감점 사유</th><th>확인할 점</th></tr></thead><tbody>${tableRows}</tbody></table></div>
+      <div class="row"><button class="b p" id="pConfirm">확정해서 성적에 넣기</button><button class="b" id="pClear">불러온 결과 지우기</button></div>
+    </div>` : ''}`;
+
+  (async () => {
+    const box = $('#pFolder'); if (!box) return;
+    if (!WorkDir.supported && !WorkDir.override) { box.innerHTML = '이 브라우저는 작업 폴더를 쓸 수 없습니다(크롬·엣지·웨일 권장). 아래 버튼을 누르면 파일을 내려받으니, Claude 작업 폴더에 옮겨 넣으세요.'; return; }
+    const h = await WorkDir.saved();
+    box.innerHTML = h ? `작업 폴더: <b>${esc(h.name)}</b> › ${esc(WorkDir.folderName(comp))} <button class="b" id="pPick">바꾸기</button>` : '<span style="color:var(--bad)">작업 폴더가 정해지지 않았습니다.</span> <button class="b p" id="pPick">작업 폴더 정하기</button> <span class="muted">Claude 앱에서 쓰는 폴더와 같은 폴더를 고르세요.</span>';
+  })();
+
+  const rerender = () => { const y = window.scrollY; VIEW.perf(); window.scrollTo(0, y); };
+  $('#main').onchange = async e => {
+    const t = e.target;
+    if (t.id === 'pComp') { perfUI.cid = t.value; perfUI.runs = []; perfUI.sub = null; perfUI.msg = ''; perfUI.ok = {}; return VIEW.perf(); }
+    if (t.dataset.p) { cfg[t.dataset.p] = t.dataset.p === "note" ? t.value : t.value.trim(); save(); return rerender(); }
+    if (t.dataset.band != null) { cfg.bands[+t.dataset.band][t.dataset.k] = t.value.trim(); save(); return rerender(); }
+    if (t.dataset.cls) { const all = classes.filter(c => $(`input[data-cls="${c}"]`).checked); cfg.classes = all.length === classes.length ? [] : all; save(); return rerender(); }
+    if (t.dataset.ok) { (perfUI.ok ||= {})[t.dataset.ok] = t.checked; return; }
+    if (t.dataset.raw != null) { const r = main.rows[+t.dataset.raw]; const v = t.value.trim(); if (!Perf.convert(cfg, v)) { alert(`"${v}"은(는) 숫자나 "${cfg.absentName}"가 아닙니다.`); return rerender(); } if (r.raw !== v) { r.flags = r.flags.filter(f => !f.startsWith('교사 수정')); r.flags.push(`교사 수정: ${r.raw} → ${v}`); r.raw = v; (perfUI.ok ||= {})[r.sid] = true; } save(); return rerender(); }
+    if (t.id === 'pSub' && t.files[0]) {
+      try { const book = await Xlsx.Book.open(await t.files[0].arrayBuffer()); const rd = Perf.readSubmissions(book); if (rd.error) throw new Error(rd.error); perfUI.subRaw = rd.list; perfUI.sub = buildMasked(rd.list); }
+      catch (err) { alert('제출물을 읽지 못했습니다: ' + err.message); }
+      return rerender();
+    }
+    if (t.id === 'pFile' && t.files.length) { await perfLoad([...t.files].map(f => ({ name: f.name, file: f })), comp, null); return rerender(); }
+  };
+  $('#main').onclick = async e => {
+    const t = e.target;
+    try {
+      if (t.id === 'pPick') { await WorkDir.pick(); return rerender(); }
+      if (t.id === 'pAddBand') { cfg.bands.push({ name: String.fromCharCode(65 + cfg.bands.length), score: '0', min: '' }); Perf.equalCuts(cfg.bands, Number(cfg.rawMax) || 50); save(); return rerender(); }
+      if (t.id === 'pDelBand' && cfg.bands.length > 2) { cfg.bands.pop(); cfg.bands[cfg.bands.length - 1].min = ''; save(); return rerender(); }
+      if (t.id === 'pEqual') { Perf.equalCuts(cfg.bands, Number(cfg.rawMax) || 50); save(); return rerender(); }
+      if (t.dataset.sug != null) { cfg.bands = sug[+t.dataset.sug].bands.map(b => ({ ...b })); save(); return rerender(); }
+      if (t.id === 'pAddUnknown') {
+        for (const sid of perfUI.sub.unknown) if (/^\d{5}$/.test(sid) && !P.students.some(s => s.sid === sid)) P.students.push({ sid, name: '', cls: String(+sid.slice(1, 3)), num: String(+sid.slice(3)), pid: '', code: '', scores: {}, src: {} });
+        perfUI.sub = buildMasked(perfUI.subRaw); save(); return rerender();
+      }
+      if (t.id === 'pMake' || t.id === 'pGrade') {
+        const mode = t.id === 'pMake' ? 'make' : 'grade';
+        const files = await perfFiles(comp, mode);
+        const doc = mode === 'make' ? '출제지시.md' : '채점지시.md';
+        let where;
+        if (WorkDir.override || (WorkDir.supported && await WorkDir.saved())) {
+          const dir = await WorkDir.sub(comp);
+          for (const [n, v] of Object.entries(files)) await WorkDir.write(dir, n, v);
+          where = `작업 폴더의 <b>${esc(WorkDir.folderName(comp))}</b> 폴더에 ${Object.keys(files).map(esc).join(', ')}을(를) 저장했습니다.`;
+        } else {
+          for (const [n, v] of Object.entries(files)) download(n, v, n.endsWith('.json') ? 'application/json' : n.endsWith('.csv') ? 'text/csv' : 'text/markdown');
+          where = `${Object.keys(files).map(esc).join(', ')}을(를) 내려받았습니다. Claude 작업 폴더 안 <b>${esc(WorkDir.folderName(comp))}</b> 폴더에 넣으세요.`;
+        }
+        const say = `${WorkDir.folderName(comp)} 폴더의 ${doc} 읽고 그대로 해 줘.`;
+        $('#pSay').innerHTML = `<div class="box ok">${where}${mode === 'grade' && cfg.kind === 'hand' ? '<br>손글씨 답안 스캔(PDF·사진)을 같은 폴더에 넣어 주세요.' : ''}<br>Claude 앱에 이렇게 말하세요: <b id="pSayText">${esc(say)}</b> <button class="b" id="pCopySay">복사</button></div>`;
+        return;
+      }
+      if (t.id === 'pCopySay') { navigator.clipboard?.writeText($('#pSayText').textContent); t.textContent = '복사했습니다'; return; }
+      if (t.id === 'pLoad') {
+        const dir = await WorkDir.sub(comp);
+        const names = (await WorkDir.list(dir)).filter(n => /^채점결과(_\d+)?\.xlsx$/.test(n)).sort((a, b) => (a === '채점결과.xlsx' ? -1 : b === '채점결과.xlsx' ? 1 : a.localeCompare(b)));
+        if (!names.length) { perfUI.msg = '<div class="box warn">작업 폴더에 채점결과.xlsx가 아직 없습니다.</div>'; return rerender(); }
+        await perfLoad(await Promise.all(names.map(async n => ({ name: n, file: await WorkDir.read(dir, n) }))), comp, dir);
+        return rerender();
+      }
+      if (t.id === 'pClear') { if (!confirm('불러온 채점 결과를 지울까요? 이미 확정한 성적은 그대로 둡니다.')) return; st.runs = []; perfUI.msg = ''; save(); return rerender(); }
+      if (t.id === 'pConfirm') {
+        const rows = main.rows.filter(r => !(r.flags.length || diff[r.sid] != null) || perfUI.ok?.[r.sid]);
+        const skipped = main.rows.length - rows.length;
+        const changed = rows.filter(r => { const s = byStu.get(r.sid), cur = String(s.scores?.[comp.id] ?? ''); return cur !== '' && cur !== String(Perf.convert(cfg, r.raw).score); }).length;
+        if (!confirm(`${rows.length}명의 점수를 [${comp.name}]에 넣습니다.${skipped ? `\n확인 체크가 안 된 ${skipped}명은 넣지 않습니다.` : ''}${changed ? `\n이미 다른 점수가 있는 ${changed}명은 새 점수로 바뀝니다.` : ''}`)) return;
+        st.confirmed ||= {};
+        for (const r of rows) {
+          const s = byStu.get(r.sid), c = Perf.convert(cfg, r.raw);
+          (s.scores ||= {})[comp.id] = c.score; (s.src ||= {})[comp.id] = '수행 채점: ' + main.name;
+          st.confirmed[r.sid] = { raw: r.raw, band: c.band, score: c.score, items: r.items, reason: r.reason, tip: r.tip, read: r.read, note: r.note, edited: r.flags.find(f => f.startsWith('교사 수정')) || '', file: main.name, at: new Date().toISOString().slice(0, 10), bands: cfg.mode === 'band' ? cfg.bands.map(b => `${b.name}:${b.min}:${b.score}`).join(' ') : '' };
+        }
+        save(); perfUI.msg = `<div class="box ok">${rows.length}명을 확정해 성적에 넣었습니다.${skipped ? ` 확인이 필요한 ${skipped}명은 남겨 두었습니다.` : ''} ⑤ 결과에서 확인할 수 있습니다.</div>`;
+        return rerender();
+      }
+    } catch (err) { if (err.name === 'AbortError') return; alert(err.message); }
+  };
+};
+
+async function perfLoad(list, comp, dir) {
+  const st = perfOf(comp.id), cfg = st.cfg;
+  const ch = Perf.check(cfg, comp);
+  const errors = [...ch.errors.map(e => '평가 설정: ' + e)], warns = [], runs = [];
+  if (!errors.length) for (const { name, file } of list) {
+    try { const res = Perf.readResult(await Xlsx.Book.open(await file.arrayBuffer()), cfg, P, name); errors.push(...res.errors); warns.push(...res.warns.map(w => `${name} ${w}`)); runs.push({ name, rows: res.rows }); }
+    catch (err) { errors.push(`${name}: 엑셀 파일을 열 수 없습니다(${err.message}).`); }
+  }
+  const report = errors.length ? `검사 결과: 고칠 것 ${errors.length}개\n\n${errors.join('\n')}\n${warns.length ? `\n참고:\n${warns.join('\n')}\n` : ''}` : `검사 결과: 이상 없음 (${runs.map(r => `${r.name} ${r.rows.length}명`).join(', ')})\n${warns.length ? `\n참고:\n${warns.join('\n')}\n` : ''}`;
+  if (dir) try { await WorkDir.write(dir, '검사결과.txt', '\ufeff' + report.replace(/\n/g, '\r\n')); } catch (e) {}
+  if (errors.length) {
+    perfUI.msg = `<div class="box err"><b>불러오지 않았습니다. 고칠 것 ${errors.length}개</b>${dir ? ' (작업 폴더의 검사결과.txt에도 적었습니다. Claude에게 "검사결과 보고 고쳐 줘"라고 하세요.)' : ''}<br>${errors.slice(0, 25).map(esc).join('<br>')}${errors.length > 25 ? `<br>… 외 ${errors.length - 25}개` : ''}</div>`;
+    return;
+  }
+  st.runs = runs; perfUI.ok = {}; save();
+  perfUI.msg = `<div class="box ok"><b>검사 통과.</b> ${runs.map(r => `${esc(r.name)} ${r.rows.length}명`).join(', ')}. 아래에서 확인하고 확정하세요.</div>${warns.length ? `<div class="box warn">${warns.slice(0, 15).map(esc).join('<br>')}${warns.length > 15 ? `<br>… 외 ${warns.length - 15}개` : ''}</div>` : ''}`;
+}
+
+// ⑧ 나이스 업로드 파일
 VIEW.export = () => {
   $('#main').oninput = $('#main').onchange = $('#main').onclick = null;
   $('#main').innerHTML = `
