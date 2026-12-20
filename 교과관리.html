@@ -716,7 +716,178 @@ const Ana = (() => {
     return { classes, teachers, all: stat([...groups.values()].flat()), bins };
   }
 
-  return { items, byClass, classStats, mean, sdp };
+  // 교과협의록용 시험 총평. 숫자는 모두 위 계산에서 가져오고, 문장은 결과에 따라 고른다.
+  function review(P, comp) {
+    const o = P.omr[comp.id], I = items(o), BC = byClass(o), meta = o.meta || {};
+    const f1 = x => x.toFixed(1), f2 = x => x.toFixed(2), pc = x => (x * 100).toFixed(1);
+    const circ = d => '①②③④⑤⑥⑦⑧⑨'[+d - 1] || String(d);
+    const lbl = x => `${x.no}번${meta[x.no] ? `(${meta[x.no]})` : ''}`;
+    const ansOf = x => String(x.ans).split(/[,\s]+/).filter(Boolean);
+    const topWrong = x => { const a = ansOf(x); return Object.entries(x.choices).filter(([k]) => !a.includes(k)).sort((p, q) => q[1] - p[1])[0]; };
+    const L = [];
+
+    // 성적(일람표 점수 기준, 학년 전체)
+    const vals = [], byCls = {}; let absent = 0, removed = 0;
+    for (const s of P.students) {
+      const v = String(s.scores?.[comp.id] ?? '').trim(), k = Core.classify(v);
+      if (k === 'score') { const x = Number(v); vals.push(x); (byCls[+s.cls] ||= []).push(x); }
+      else if (k === 'absent') absent++; else if (k === 'removed') removed++;
+    }
+    const max = Number(comp.max) || 100;
+    const sorted = [...vals].sort((a, b) => a - b), n = vals.length;
+    const median = n ? (n % 2 ? sorted[(n - 1) / 2] : (sorted[n / 2 - 1] + sorted[n / 2]) / 2) : 0;
+    const m = n ? mean(vals) : 0, sd = n ? sdp(vals) : 0, mp = m / max * 100;
+    const classes = Object.keys(byCls).map(Number).sort((a, b) => a - b);
+    const title = [P.year && P.year + '학년도', P.semester && P.semester + '학기', P.gradeYear && P.gradeYear + '학년', P.subject, comp.name].filter(Boolean).join(' ');
+    L.push(`[${title} 결과 분석 및 총평]`, '');
+
+    L.push('1. 시험 개요');
+    L.push(` ○ 대상: ${classes.length}개 반, 응시 ${n}명${absent ? `(결시 ${absent}명)` : ''}${removed ? `, 전출·자퇴 등 ${removed}명 제외` : ''}`);
+    const ptsList = o.items.map(x => Number(x.pts));
+    L.push(` ○ 선택형 ${o.items.length}문항(배점 ${f1(ptsList.reduce((a, b) => a + b, 0))}점, 문항당 ${Math.min(...ptsList)}~${Math.max(...ptsList)}점), 만점 ${max}점`);
+    if (I.n < n) L.push(` ○ 문항 분석은 정오표를 불러온 ${BC.map(b => b.cls + '반').join(', ')} ${I.n}명 기준임(성적 결과는 학년 전체 ${n}명 기준).`);
+    L.push('');
+
+    L.push('2. 성적 결과');
+    if (n) {
+      L.push(` ○ 평균 ${f1(m)}점, 표준편차 ${f1(sd)}, 중앙값 ${f1(median)}점, 최고 ${Xlsx.normNum(sorted[n - 1])}점, 최저 ${Xlsx.normNum(sorted[0])}점`);
+      const names = max === 100 ? ['90점 이상', '80점대', '70점대', '60점대', '60점 미만'] : ['90% 이상', '80%대', '70%대', '60%대', '60% 미만'];
+      const bands = [[0.9, Infinity], [0.8, 0.9], [0.7, 0.8], [0.6, 0.7], [-Infinity, 0.6]]
+        .map(([lo, hi], i) => { const c = vals.filter(v => v / max >= lo && v / max < hi).length; return `${names[i]} ${c}명(${f1(c / n * 100)}%)`; });
+      L.push(` ○ 점수 구간별 인원${max === 100 ? '' : '(만점 대비)'}: ${bands.join(', ')}`);
+      const lvl = mp >= 80 ? '평균이 높아 전체적으로 쉽게 출제된 시험이었음' : mp >= 65 ? '평균으로 볼 때 난이도는 대체로 적정했음' : mp >= 50 ? '평균이 다소 낮아 학생들이 어렵게 느낀 시험이었음' : '평균이 낮아 난이도가 높았던 시험으로 판단됨';
+      const spread = sd >= 25 ? `표준편차가 ${f1(sd)}로 커서 상위권과 하위권의 점수 차가 뚜렷하게 벌어짐` : sd >= 15 ? '점수가 비교적 넓게 퍼져 학생 간 변별은 이루어졌음' : '점수가 좁은 범위에 몰려 있어 변별이 충분하지 않았음';
+      const skew = sd ? 3 * (m - median) / sd : 0;
+      const shape = skew <= -0.3 ? '중앙값이 평균보다 높아 고득점 쪽에 학생이 몰린 분포(부적 편포)를 보임' : skew >= 0.3 ? '중앙값이 평균보다 낮아 저득점 쪽에 학생이 몰린 분포(정적 편포)를 보임' : '점수 분포는 평균을 중심으로 대체로 고르게 나타남';
+      L.push(` ○ ${lvl}. ${spread}. ${shape}.`);
+      const low = vals.filter(v => v / max < 0.4).length;
+      if (low) L.push(` ○ 만점의 40% 미만 학생이 ${low}명(${f1(low / n * 100)}%)으로, 기초 학력 보충이 필요한 학생에 대한 별도 지도가 필요함.`);
+      if (classes.length > 1) {
+        const cm = classes.map(c => ({ c, m: mean(byCls[c]) })).sort((a, b) => b.m - a.m);
+        const gap = cm[0].m - cm[cm.length - 1].m;
+        L.push(` ○ 반별 평균: ${classes.map(c => `${c}반 ${f1(mean(byCls[c]))}`).join(', ')}`);
+        L.push(`   최고 ${cm[0].c}반과 최저 ${cm[cm.length - 1].c}반의 차이는 ${f1(gap)}점으로, ${gap >= 10 ? '반 간 차이가 커서 반별 수업 진행과 강조점을 함께 점검할 필요가 있음' : gap >= 5 ? '반 간에 다소 차이가 있음' : '반 간 차이는 크지 않음'}.`);
+      }
+      const T = {}; for (const c of classes) { const t = (P.classTeacher || {})[c]; if (t) (T[t] ||= []).push(...byCls[c]); }
+      if (Object.keys(T).length > 1) L.push(` ○ 담당 교사별 평균: ${Object.entries(T).map(([t, v]) => `${t} ${f1(mean(v))}`).join(', ')}`);
+    }
+    L.push('');
+
+    L.push('3. 문항 분석');
+    const easy = I.items.filter(x => x.level === '쉬움'), mid = I.items.filter(x => x.level === '보통'), hard = I.items.filter(x => x.level === '어려움');
+    L.push(` ○ 평균 정답률 ${pc(I.meanP)}%. 난이도별로 쉬움(정답률 80% 이상) ${easy.length}문항, 보통 ${mid.length}문항, 어려움(40% 미만) ${hard.length}문항임.`);
+    const ratio = easy.length / I.items.length;
+    L.push(`   ${hard.length === 0 && ratio >= 0.3 ? '어려운 문항 없이 쉬운 문항 비중이 높아 상위권 변별에는 한계가 있었음'
+      : hard.length === 0 ? '정답률 40% 미만인 어려운 문항은 없었고, 상·하위 변별은 주로 보통 난이도 문항에서 이루어졌음'
+      : hard.length >= I.items.length * 0.3 ? '어려운 문항 비중이 높아 중하위권 학생의 부담이 컸을 것으로 보임'
+      : easy.length === 0 ? '쉬운 문항이 없어 하위권 학생이 기본 개념을 확인받을 기회가 적었음'
+      : '쉬운 문항과 어려운 문항이 고루 섞여 난이도 배분은 무난했음'}.`);
+    if (I.alpha != null) L.push(` ○ 신뢰도(Cronbach α) ${f2(I.alpha)}: ${I.alpha >= 0.8 ? '문항들이 일관되게 같은 능력을 측정하고 있어 결과를 믿을 만한 수준임' : I.alpha >= 0.6 ? '보통 수준이며, 변별도가 낮은 문항을 손보면 더 높일 수 있음' : '낮은 편으로, 측정 내용이 서로 다른 문항이 섞였거나 변별도가 낮은 문항이 많았음'}.`);
+    const goodD = I.items.filter(x => x.D >= 0.4).length, lowD = I.items.filter(x => x.D < 0.2);
+    L.push(` ○ 변별도(상위 27%와 하위 27%의 정답률 차) 0.4 이상인 문항이 ${goodD}개로 ${goodD >= I.items.length * 0.6 ? '대부분의 문항이 상·하위 학생을 잘 구분함' : '변별력이 높은 문항이 충분하지 않음'}${lowD.length ? `. 0.2 미만은 ${lowD.length}개(${lowD.map(x => x.no + '번').join(', ')})임` : ''}.`);
+    const keyCnt = {}; for (const x of I.items) for (const a of ansOf(x)) keyCnt[a] = (keyCnt[a] || 0) + 1;
+    const kv = [1, 2, 3, 4, 5].map(k => keyCnt[k] || 0), kmax = Math.max(...kv), kmin = Math.min(...kv);
+    L.push(` ○ 정답 번호 분포: ${[1, 2, 3, 4, 5].map((k, i) => `${circ(k)} ${kv[i]}개`).join(', ')}${kmax - kmin <= 2 ? ' — 고르게 배치됨' : ' — 특정 번호에 정답이 치우쳐 있어 다음 출제 때 배치 조정이 필요함'}.`);
+    L.push('');
+
+    L.push('4. 정답률 90% 이상 문항');
+    const hi = I.items.filter(x => x.p >= 0.9);
+    if (!hi.length) L.push(' ○ 해당 문항 없음.');
+    else {
+      for (const x of hi) L.push(` ○ ${lbl(x)}: 정답률 ${pc(x.p)}%, 변별도 ${f2(x.D)}${x.D < 0.2 ? ' — 상·하위 구분이 거의 되지 않음' : ''}`);
+      L.push(' ○ 대책');
+      L.push('   - 기본 개념을 확인하는 문항으로는 제 역할을 했으나, 점수 차를 만들지 못해 성적 변별에는 거의 기여하지 못함.');
+      L.push('   - 다음 고사에서는 같은 개념을 그래프·표 해석이나 실생활 상황에 적용하는 형태로 바꾸어 출제하고, 오답지를 학생들이 자주 혼동하는 내용으로 구성하여 매력도를 높임.');
+      if (hi.length >= Math.max(3, I.items.length * 0.2)) L.push(`   - 90% 이상 문항이 ${hi.length}개로 많아, 단순 확인 문항의 수를 줄이고 중간 난이도 문항을 늘려 배점 구조를 조정함.`);
+      L.push('   - 수업에서는 해당 개념이 대부분 학생에게 정착된 것으로 보고, 심화·응용 활동으로 넘어가는 근거로 활용함.');
+    }
+    L.push('');
+
+    L.push('5. 정답률 30% 미만 문항');
+    const lo = I.items.filter(x => x.p < 0.3);
+    if (!lo.length) {
+      L.push(' ○ 해당 문항 없음.');
+      const lo50 = I.items.filter(x => x.p < 0.5);
+      if (lo50.length) {
+        L.push(` ○ 다만 정답률 50% 미만인 문항이 ${lo50.length}개 있음: ${lo50.map(x => `${lbl(x)} ${pc(x.p)}%`).join(', ')}`);
+        const ws = lo50.map(x => [x, topWrong(x)]).filter(([, w]) => w && w[1]);
+        if (ws.length) L.push(`   - 오답은 ${ws.map(([x, w]) => `${x.no}번 ${circ(w[0])}번(${pc(w[1] / x.n)}%)`).join(', ')}에 가장 많이 몰림. 학생들이 이 선택지를 고른 이유를 수업에서 함께 확인하고 관련 개념을 다시 정리함.`);
+      }
+    } else {
+      for (const x of lo) {
+        const w = topWrong(x), wr = w ? w[1] / x.n : 0;
+        let s = ` ○ ${lbl(x)}: 정답률 ${pc(x.p)}%, 변별도 ${f2(x.D)}`;
+        if (w && w[1]) s += `, 오답 ${circ(w[0])}번 선택 ${pc(wr)}%`;
+        L.push(s);
+        if (w && wr > x.p) L.push(`   - 정답보다 ${circ(w[0])}번을 고른 학생이 더 많음. 특정 오개념이 넓게 퍼져 있거나 ${circ(w[0])}번 선택지의 진술이 정답으로 읽힐 여지가 있었는지 확인이 필요함.`);
+        if (x.D >= 0.3) L.push('   - 상위 집단은 대체로 해결하여 고난도 문항으로서 변별 기능은 했음. 문항은 유지하되 해당 내용은 수업에서 보충함.');
+        else L.push('   - 상위 집단도 많이 틀려 변별 기능이 약했음. 문항 진술과 자료 제시가 명확했는지, 수업에서 충분히 다룬 내용이었는지 함께 검토함.');
+      }
+      L.push(' ○ 대책');
+      L.push('   - 해당 개념은 다음 차시 도입에서 다시 설명하고, 학생들이 많이 고른 오답을 예로 들어 왜 틀렸는지 짚어 줌.');
+      L.push('   - 짧은 형성평가나 학습지로 이해 여부를 다시 확인하고, 하위권 학생은 보충 과제를 제공함.');
+      L.push('   - 다음 고사에서 비슷한 내용을 출제할 때는 단계를 나누어 묻거나 자료를 보완하여, 문항이 측정하려는 능력만 묻도록 다듬음.');
+    }
+    L.push('');
+
+    // 4·5에서 이미 다룬 문항은 다시 쓰지 않는다
+    const done = new Set([...hi, ...lo].map(x => x.no));
+    const revAll = I.items.filter(x => x.notes.some(t => /정답 확인|하위 집단/.test(t)));
+    const rev = revAll.filter(x => !done.has(x.no));
+    const weak = I.items.filter(x => x.D >= 0 && x.D < 0.2 && !done.has(x.no) && !rev.includes(x));
+    if (rev.length || weak.length) {
+      L.push('6. 변별도 검토 문항');
+      for (const x of rev) {
+        const w = topWrong(x);
+        L.push(` ○ ${lbl(x)}: 변별도 ${f2(x.D)}, 정답률 ${pc(x.p)}%.${x.D < 0 ? ' 하위 집단의 정답률이 상위 집단보다 높게 나타났고' : ' 상위 집단이 정답보다 오답을 더 많이 골랐고'}${w && w[1] ? `, 오답은 ${circ(w[0])}번에 가장 많이 몰림(${pc(w[1] / x.n)}%).` : '.'}`);
+      }
+      if (rev.length) L.push(`   - ${rev.length > 1 ? '위 문항들은' : '이 문항은'} 상위권 학생이 오답을 고른 이유를 확인해야 함. 정답이 하나로 확정되는지, 다른 선택지도 맞는 것으로 해석될 여지가 없는지, 발문의 조건이 충분한지 협의회에서 다시 검토함.`);
+      if (weak.length) {
+        L.push(` ○ ${weak.map(x => `${lbl(x)}(변별도 ${f2(x.D)}, 정답률 ${pc(x.p)}%)`).join(', ')}: 상·하위 구분이 약함.`);
+        L.push('   - 오답지를 학생들이 실제로 헷갈려 하는 내용으로 바꾸거나, 단순 암기보다 이해를 확인하는 방식으로 묻는 수준을 조정함.');
+      }
+      L.push('');
+    }
+
+    let sec = rev.length || weak.length ? 7 : 6;
+    const mb = I.items.filter(x => x.multi || x.blank);
+    if (mb.length) {
+      const tm = mb.reduce((a, x) => a + x.multi, 0), tb = mb.reduce((a, x) => a + x.blank, 0);
+      L.push(`${sec++}. 무표기·복수 표기`);
+      L.push(` ○ 복수 표기 ${tm}건, 무표기 ${tb}건 (${mb.map(x => `${x.no}번${x.multi ? ` 복수 ${x.multi}` : ''}${x.blank ? ` 무표기 ${x.blank}` : ''}`).join(', ')}).`);
+      L.push(' ○ 답안지 작성 요령(한 문항에 하나만 표기, 수정 테이프 사용법)을 시험 전에 다시 안내함.');
+      L.push('');
+    }
+
+    if (BC.length > 1) {
+      const gaps = I.items.map((x, i) => { const ps = BC.map(b => ({ c: b.cls, p: b.p[i] })).sort((a, b) => b.p - a.p); return { x, hi: ps[0], lo: ps[ps.length - 1], g: ps[0].p - ps[ps.length - 1].p }; }).filter(v => v.g >= 0.3).sort((a, b) => b.g - a.g);
+      if (gaps.length) {
+        L.push(`${sec++}. 반별 정답률 차이가 큰 문항`);
+        for (const v of gaps) L.push(` ○ ${lbl(v.x)}: ${v.hi.c}반 ${pc(v.hi.p)}% ~ ${v.lo.c}반 ${pc(v.lo.p)}% (차이 ${(v.g * 100).toFixed(1)}%p)`);
+        L.push(' ○ 반에 따라 해당 내용을 다룬 시기와 강조 정도가 달랐을 수 있으므로, 담당 교사 간 수업 내용과 진도를 맞추어 봄.');
+        L.push('');
+      }
+    }
+
+    L.push(`${sec}. 종합 의견 및 개선 방안`);
+    const out = [];
+    const lastCh = comp.name.trim().slice(-1).charCodeAt(0), batchim = lastCh >= 0xAC00 && lastCh <= 0xD7A3 && (lastCh - 0xAC00) % 28 !== 0;
+    out.push(` ○ 이번 ${comp.name}${batchim ? '은' : '는'} 평균 ${f1(m)}점, 평균 정답률 ${pc(I.meanP)}%로 ${mp >= 80 ? '전반적으로 쉬웠으며' : mp >= 65 ? '전반적인 난이도는 적정했으며' : '학생들이 어렵게 느낀 시험이었으며'}, ${I.alpha != null && I.alpha >= 0.8 && goodD >= I.items.length * 0.6 ? `전체적인 변별력과 신뢰도는 양호했음${revAll.length ? `. 다만 ${revAll.map(x => x.no + '번').join(', ')}은 문항 검토가 필요함` : ''}` : '일부 문항은 변별력 측면에서 보완이 필요함'}.`);
+    const plan = [];
+    if (hi.length) plan.push(`쉬운 문항(${hi.map(x => x.no + '번').join(', ')})은 적용·해석 수준으로 난도를 높임`);
+    if (lo.length) plan.push(`정답률이 낮은 문항(${lo.map(x => x.no + '번').join(', ')})의 내용은 수업에서 보충하고 문항 진술을 다듬음`);
+    if (revAll.length) plan.push(`상위권이 오답을 더 많이 고른 문항(${revAll.map(x => x.no + '번').join(', ')})은 정답과 발문을 다시 확인하고, 출제 단계의 교차 검토를 강화함`);
+    if (kmax - kmin > 2) plan.push('정답 번호가 고르게 배치되도록 조정함');
+    if (!plan.length) plan.push('현재의 난이도 배분과 문항 구성을 유지하되, 오답지의 매력도를 높여 중위권 변별을 보완함');
+    out.push(` ○ 출제: ${plan.join('. ')}.`);
+    const missed = I.items.filter(x => x.p < 0.5).sort((a, b) => a.p - b.p).slice(0, 5).sort((a, b) => a.no - b.no);
+    out.push(` ○ 수업: ${missed.length ? `정답률이 낮았던 ${missed.map(x => lbl(x)).join(', ')} 관련 개념은` : '많이 틀린 개념은'} 다음 단원 도입에서 다시 다루고, ${n && vals.filter(v => v / max < 0.4).length ? '기초가 부족한 학생은 개별 보충 과제와 학습 상담을 병행함' : '형성평가로 이해 정도를 수시로 확인함'}.`);
+    out.push(' ○ 평가: 다음 고사 출제 시 이원목적분류표를 바탕으로 쉬움·보통·어려움 비율을 미리 정하고, 교사 간 교차 검토로 정답 오류와 중의적 표현을 줄임.');
+    L.push(...out);
+    return L.join('\n');
+  }
+
+  return { items, byClass, classStats, review, mean, sdp };
 })();
 //</ANA>
 </script>
@@ -1188,13 +1359,17 @@ VIEW.analysis = () => {
       <div class="muted">정오표 ${o.files.length}개 · 응시 ${I.n}명 · 상위·하위 집단 각 ${I.g}명(27%)</div>
       <div class="stats" style="margin:8px 0"><div><b>${f1(I.mean)}</b>평균</div><div><b>${f1(I.sd)}</b>표준편차</div><div><b>${pc(I.meanP)}%</b>평균 정답률</div><div><b>${I.alpha == null ? '-' : f2(I.alpha)}</b>신뢰도(α)</div>
         <div><b>${I.items.filter(x => x.level === '어려움').length}</b>어려움</div><div><b>${I.items.filter(x => x.level === '보통').length}</b>보통</div><div><b>${I.items.filter(x => x.level === '쉬움').length}</b>쉬움</div></div>
-      <div class="scroll"><table><thead><tr><th>번호</th><th>정답</th><th>배점</th><th>정답률(%)</th><th>난이도</th><th>변별도</th><th>문항-총점 상관</th>${[1, 2, 3, 4, 5].map(x => `<th>${x}번(%)</th>`).join('')}<th>복수 표기</th><th>무표기</th><th>검토할 점</th></tr></thead><tbody>
-      ${I.items.map(x => `<tr><td>${x.no}</td><td>${esc(x.ans)}</td><td>${esc(x.pts)}</td><td>${pc(x.p)}</td><td>${x.level}</td><td>${f2(x.D)}</td><td>${x.rpb == null ? '-' : f2(x.rpb)}</td>
+      <div class="scroll"><table><thead><tr><th>번호</th><th class="noprint">단원·내용(선택)</th><th>정답</th><th>배점</th><th>정답률(%)</th><th>난이도</th><th>변별도</th><th>문항-총점 상관</th>${[1, 2, 3, 4, 5].map(x => `<th>${x}번(%)</th>`).join('')}<th>복수 표기</th><th>무표기</th><th>검토할 점</th></tr></thead><tbody>
+      ${I.items.map(x => `<tr><td>${x.no}</td><td class="noprint"><input type="text" style="width:130px" data-meta="${c.id}" data-no="${x.no}" value="${esc(o.meta?.[x.no] || '')}" placeholder="예: 전기 회로"></td><td>${esc(x.ans)}</td><td>${esc(x.pts)}</td><td>${pc(x.p)}</td><td>${x.level}</td><td>${f2(x.D)}</td><td>${x.rpb == null ? '-' : f2(x.rpb)}</td>
         ${[1, 2, 3, 4, 5].map(k => `<td class="${String(x.ans).split(/[,\s]+/).includes(String(k)) ? 'ans' : ''}">${pc(x.choices[k] / x.n)}</td>`).join('')}<td>${x.multi}</td><td>${x.blank}</td><td class="flag">${x.notes.map(esc).join('<br>')}</td></tr>`).join('')}
       </tbody></table></div>
       ${BC.length > 1 ? `<h3 style="margin-top:12px">반별 문항 정답률(%)</h3><div class="scroll"><table><thead><tr><th>반</th><th>인원</th>${o.items.map(x => `<th>${x.no}</th>`).join('')}</tr></thead><tbody>
         ${BC.map(b => `<tr><td>${b.cls}반</td><td>${b.n}</td>${b.p.map(p => `<td>${pc(p)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>` : ''}
-      <div class="row noprint"><button class="b" data-csv="${c.id}">문항 분석 CSV 내려받기</button></div></div>`;
+      <div class="row noprint"><button class="b" data-csv="${c.id}">문항 분석 CSV 내려받기</button></div></div>
+      <div class="card"><h3>시험 총평 (교과협의록용): ${esc(c.name)}</h3>
+      <p class="help noprint">위 결과로 자동 작성됩니다. 문항표의 "단원·내용" 칸을 채우면 문항 번호 옆에 함께 들어갑니다. 아래 칸에서 고친 내용은 저장되며, "다시 만들기"를 누르면 최신 결과로 새로 씁니다.${P.reviewText?.[c.id] ? ' <b>지금은 고친 내용을 보여 주는 중입니다.</b>' : ''}</p>
+      <textarea data-review="${c.id}" style="width:100%;min-height:520px;font:inherit;line-height:1.6;padding:8px;box-sizing:border-box">${esc(P.reviewText?.[c.id] ?? Ana.review(P, c))}</textarea>
+      <div class="row noprint"><button class="b p" data-copy="${c.id}">복사</button><button class="b" data-txt="${c.id}">한글·워드에 붙여넣을 파일(.txt) 내려받기</button><button class="b" data-regen="${c.id}">다시 만들기</button></div></div>`;
   }).join('');
   $('#main').innerHTML = `
     <h2>분석 <span class="tag">교사 확인용</span></h2>
@@ -1217,11 +1392,24 @@ VIEW.analysis = () => {
     ${omrHtml || '<p class="help">② 나이스 파일 불러오기에서 "학생별 정오표"를 불러오면 문항 분석이 나옵니다. 반마다 하나씩 모두 불러오면 학년 전체로 분석합니다.</p>'}
     <p class="help">정답률 = 맞힌 학생 ÷ 응시 학생. 난이도: 정답률 80% 이상 쉬움, 40~80% 보통, 40% 미만 어려움. 변별도 = 상위 27% 정답률 − 하위 27% 정답률(0.2 미만이면 낮음, 음수면 검토). 문항-총점 상관은 점이연 상관계수. 신뢰도(α)는 문항 점수로 구한 Cronbach α. 상위·하위 집단은 정오표의 과목총점 순입니다.</p>`;
   $('#main').onchange = e => {
-    const t = e.target; if (t.dataset.tcls == null) return;
+    const t = e.target;
+    if (t.dataset.review) { (P.reviewText ||= {})[t.dataset.review] = t.value; save(); return; }
+    if (t.dataset.meta) {
+      const o = P.omr[t.dataset.meta]; (o.meta ||= {})[t.dataset.no] = t.value.trim(); if (!o.meta[t.dataset.no]) delete o.meta[t.dataset.no];
+      save(); const y = window.scrollY; VIEW.analysis(); window.scrollTo(0, y); return;
+    }
+    if (t.dataset.tcls == null) return;
     (P.classTeacher ||= {})[t.dataset.tcls] = t.value.trim(); save(); VIEW.analysis();
   };
   $('#main').onclick = e => {
     const t = e.target;
+    const ta = id => $(`textarea[data-review="${id}"]`);
+    if (t.dataset.copy) { const a = ta(t.dataset.copy); a.select(); navigator.clipboard?.writeText(a.value).catch(() => document.execCommand('copy')); t.textContent = '복사했습니다'; setTimeout(() => t.textContent = '복사', 1500); }
+    if (t.dataset.txt) { const c = P.components.find(x => x.id === t.dataset.txt); download(`시험총평_${fileTag()}_${c.name}.txt`, '\ufeff' + ta(t.dataset.txt).value.replace(/\n/g, '\r\n'), 'text/plain'); }
+    if (t.dataset.regen) {
+      if (P.reviewText?.[t.dataset.regen] && !confirm('고친 내용이 지워지고 새로 작성됩니다. 계속할까요?')) return;
+      if (P.reviewText) delete P.reviewText[t.dataset.regen]; save(); const y = window.scrollY; VIEW.analysis(); window.scrollTo(0, y);
+    }
     if (t.id === 'printBtn') window.print();
     if (t.id === 'csvClass') {
       const hdr = ['구분', '담당 교사', '인원', ...R.comps.map(c => c.name + ' 평균'), '합계 평균', '표준편차', '최고', '최저', ...(G ? [1, 2, 3, 4, 5].map(g => g + '등급') : []), ...(AC ? AC.map(a => a[1]) : [])];
