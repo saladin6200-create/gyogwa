@@ -788,6 +788,17 @@ const Ana = (() => {
     const keyCnt = {}; for (const x of I.items) for (const a of ansOf(x)) keyCnt[a] = (keyCnt[a] || 0) + 1;
     const kv = [1, 2, 3, 4, 5].map(k => keyCnt[k] || 0), kmax = Math.max(...kv), kmin = Math.min(...kv);
     L.push(` ○ 정답 번호 분포: ${[1, 2, 3, 4, 5].map((k, i) => `${circ(k)} ${kv[i]}개`).join(', ')}${kmax - kmin <= 2 ? ' — 고르게 배치됨' : ' — 특정 번호에 정답이 치우쳐 있어 다음 출제 때 배치 조정이 필요함'}.`);
+    // 출제 때 확정한 문항정보(예상 정답률)와 비교
+    const expMap = new Map((P.exam?.[comp.id]?.plan || []).filter(r => r.type === '선택형' && /^\d+(\.\d+)?$/.test(r.p)).map(r => [String(r.id), Number(r.p) / 100]));
+    const withExp = I.items.filter(x => expMap.has(String(x.no)));
+    if (withExp.length) {
+      const diff = withExp.map(x => ({ x, e: expMap.get(String(x.no)), d: x.p - expMap.get(String(x.no)) }));
+      const meanE = diff.reduce((a, v) => a + v.e, 0) / diff.length, meanA = diff.reduce((a, v) => a + v.x.p, 0) / diff.length;
+      const under = diff.filter(v => v.d <= -0.2).sort((a, b) => a.d - b.d), over = diff.filter(v => v.d >= 0.2).sort((a, b) => b.d - a.d);
+      L.push(` ○ 출제 때 예상한 정답률과 비교: 예상 평균 ${pc(meanE)}%, 실제 ${pc(meanA)}%${Math.abs(meanA - meanE) < 0.05 ? '로 예상과 비슷했음' : meanA < meanE ? '로 예상보다 어려웠음' : '로 예상보다 쉬웠음'}.`);
+      if (under.length) L.push(`   - 예상보다 20%p 이상 낮았던 문항: ${under.map(v => `${lbl(v.x)} 예상 ${pc(v.e)}% → 실제 ${pc(v.x.p)}%`).join(', ')}. 수업에서 다룬 정도에 비해 문항 요구 수준이 높았는지 검토함.`);
+      if (over.length) L.push(`   - 예상보다 20%p 이상 높았던 문항: ${over.map(v => `${lbl(v.x)} 예상 ${pc(v.e)}% → 실제 ${pc(v.x.p)}%`).join(', ')}. 다음 출제 때 난이도 판단에 참고함.`);
+    }
     L.push('');
 
     L.push('4. 정답률 90% 이상 문항');
@@ -1142,7 +1153,7 @@ async function readText(file) {
 }
 const fileTag = () => [P.gradeYear && P.gradeYear + '학년', P.subject].filter(Boolean).join('_') || '과목';
 
-const TABS = [['setup', '① 기초 설정'], ['import', '② 나이스 파일 불러오기'], ['roster', '③ 명단'], ['scores', '④ 점수 입력'], ['result', '⑤ 결과'], ['analysis', '⑥ 분석'], ['perf', '⑦ 수행평가 출제·채점'], ['export', '⑧ 나이스 업로드 파일'], ['pseudo', '⑨ 가명 처리'], ['file', '⑩ 저장·불러오기']];
+const TABS = [['setup', '① 기초 설정'], ['import', '② 나이스 파일 불러오기'], ['roster', '③ 명단'], ['scores', '④ 점수 입력'], ['result', '⑤ 결과'], ['analysis', '⑥ 분석'], ['prep', '⑦ 수업 준비·지필 출제'], ['perf', '⑧ 수행평가 출제·채점'], ['export', '⑨ 나이스 업로드 파일'], ['pseudo', '⑩ 가명 처리'], ['file', '⑪ 저장·불러오기']];
 const pad2 = n => String(n).padStart(2, '0');
 const numOf = s => s.num || (/^\d{5}$/.test(s.sid) ? String(+s.sid.slice(3)) : '');
 const findStu = (cls, num) => P.students.find(s => String(+s.cls) === String(+cls) && String(+numOf(s)) === String(+num));
@@ -1511,6 +1522,7 @@ function applyImport(it) {
     const o = P.omr[it.target] ||= { items: d.items, resp: {}, total: {}, files: [] };
     for (const st of d.students) { const k = `${st.cls}/${st.num}`; o.resp[k] = st.resp; o.total[k] = st.total; }
     if (!o.files.includes(it.name)) o.files.push(it.name);
+    linkExamMeta(it.target);
     it.applied = d.students.length; save(); return;
   }
   for (const u of it.plan.updates) {
@@ -1652,9 +1664,73 @@ const STYLE_RULES = `## 글쓰기 규칙 (채점 기준, 감점 사유, 안내�
 const KIND_NAME = { hand: '서술형(손글씨 답안)', report: '보고서·글(엑셀로 제출)', other: '기타' };
 const REF_ROLES = [
   ['출제 범위', '문항 내용은 이 자료 안에서만(교과서, 학습지, 수업 자료)'],
-  ['문항 형식', '발문 방식·배점 표기·분량을 이 자료에 맞춤(작년 평가지, 학교 양식)'],
-  ['기출·예시 문항', '그대로 쓰지 않고 변형하는 바탕 문항'],
+  ['문항 형식', '발문 방식·배점 표기·분량을 이 자료에 맞춤(작년 평가지, 학교 양식)', /양식|형식/],
+  ['기출·예시 문항', '그대로 쓰지 않고 변형하는 바탕 문항', /기출|예시|평가지|시험지|모의|고사|학평|수능/],
 ];
+
+// 참고 자료(레퍼런스): 수행평가 출제, 지필 출제, 수업 준비가 함께 쓴다.
+// cfg.refs = [{ name, role, saved }]. 실제 파일은 화면 상태(st.refFiles)에 잠시 두었다가 작업 폴더의 참고자료/로 복사한다.
+const Refs = {
+  accept: '.pdf,.hwp,.hwpx,.docx,.doc,.pptx,.ppt,.xlsx,.txt,.md,.jpg,.jpeg,.png',
+  html(cfg, st, roles, what) {
+    const refs = cfg.refs || [];
+    return `<p class="help">Claude는 여기 넣은 자료 안에서만 만들고, 무엇을 어디서 가져왔는지 적어야 합니다. PDF를 권장합니다. 한글 파일은 .hwpx는 되지만 .hwp는 Claude가 못 읽을 수 있으니 PDF로 저장해 넣으세요.</p>
+      <div class="row"><span>참고 자료 넣기</span><input type="file" id="refIn" multiple accept="${Refs.accept}"></div>
+      ${refs.length ? `<table><thead><tr><th>파일</th><th>용도</th><th>상태</th><th></th></tr></thead><tbody>${refs.map((r, i) => `<tr>
+        <td class="l">${esc(r.name)}</td>
+        <td><select data-refrole="${i}">${roles.map(([role]) => `<option ${r.role === role ? 'selected' : ''}>${role}</option>`).join('')}</select></td>
+        <td class="l">${r.saved ? '<span style="color:var(--ok)">작업 폴더에 있음</span>' : st.refFiles?.[r.name] ? '작업 자료 만들 때 복사' : '<span style="color:var(--bad)">다시 골라 주세요</span>'}${/\.hwp$/i.test(r.name) ? '<br><span style="color:var(--warn)">.hwp는 PDF로 저장해 넣는 것을 권장</span>' : ''}</td>
+        <td><button class="b d" data-refdel="${i}">빼기</button></td></tr>`).join('')}</tbody></table>
+        <p class="help">${roles.map(([r, d]) => `<b>${r}</b>: ${d}`).join(' · ')}</p>` : `<div class="box warn">참고 자료가 없으면 ${what} 작업 자료를 만들지 않습니다.</div>`}`;
+  },
+  // 처리했으면 true
+  onChange(t, cfg, st, roles) {
+    if (t.id === 'refIn' && t.files.length) {
+      cfg.refs ||= []; st.refFiles ||= {};
+      for (const f of t.files) {
+        const name = f.name.replace(/[\\/:*?"<>|]/g, '_');
+        const old = cfg.refs.find(r => r.name === name);
+        if (old) old.saved = false; else cfg.refs.push({ name, role: (roles.find(x => x[2] && x[2].test(name)) || roles[0])[0], saved: false });
+        st.refFiles[name] = f;
+      }
+      save(); return true;
+    }
+    if (t.dataset.refrole != null) { cfg.refs[+t.dataset.refrole].role = t.value; save(); return true; }
+    return false;
+  },
+  onClick(t, cfg, st) {
+    if (t.dataset.refdel == null) return false;
+    const r = cfg.refs.splice(+t.dataset.refdel, 1)[0]; if (st.refFiles) delete st.refFiles[r.name]; save(); return true;
+  },
+  validate(cfg, st, mustRole) {
+    const refs = cfg.refs || [];
+    if (!refs.length) throw new Error('참고 자료를 하나 이상 넣으세요. 참고 자료 없이는 작업 자료를 만들지 않습니다.');
+    if (!refs.some(r => r.role === mustRole)) throw new Error(`"${mustRole}" 용도의 자료가 하나 이상 있어야 합니다.`);
+    const lost = refs.filter(r => !r.saved && !st.refFiles?.[r.name]);
+    if (lost.length) throw new Error(`다시 골라야 하는 참고 자료가 있습니다: ${lost.map(r => r.name).join(', ')}`);
+  },
+  // 작업 폴더의 참고자료/에 복사하고 폴더에 다 있는지 확인한다. 복사한 개수를 돌려준다.
+  async copy(dir, cfg, st) {
+    const refs = cfg.refs || [];
+    const rd = await dir.getDirectoryHandle('참고자료', { create: true });
+    let copied = 0;
+    for (const r of refs) { const f = st.refFiles?.[r.name]; if (f) { await WorkDir.write(rd, r.name, f); r.saved = true; copied++; delete st.refFiles[r.name]; } }
+    const have = await WorkDir.list(rd), miss = refs.filter(r => !have.includes(r.name));
+    if (miss.length) { miss.forEach(r => r.saved = false); save(); throw new Error(`작업 폴더의 참고자료 폴더에 없는 파일이 있습니다: ${miss.map(r => r.name).join(', ')}. 다시 골라 주세요.`); }
+    save(); return copied;
+  },
+  md(cfg, roles) {
+    const L = [];
+    for (const [role, desc] of roles) { const list = (cfg.refs || []).filter(r => r.role === role); if (list.length) L.push(`- ${role} — ${desc}`, ...list.map(r => `  - 참고자료/${r.name}`)); }
+    return L;
+  },
+  // 근거 자료 칸("a.pdf; 참고자료/b.pdf")을 파일 이름 목록으로
+  split: v => String(v ?? '').split(/[;；]/).map(x => x.replace(/^참고자료[\\/]/, '').trim()).filter(Boolean),
+  // 모두 넣은 참고 자료인지. 아니면 오류 문장 목록
+  unknown(cfg, list) { const have = (cfg.refs || []).map(r => r.name); return list.filter(x => !have.includes(x)); },
+};
+const READ_RULE = '   - 열리지 않거나 글자가 깨지는 파일(특히 한글 .hwp)이 있으면 내용을 짐작하지 말고, 그 파일을 PDF로 저장해 다시 넣어 달라고 교사에게 말하고 멈춘다. 스캔 PDF는 그림으로 읽고, 읽기 어려운 쪽은 교사에게 알린다.';
+const DOC_RULE = '- 교사가 한글(HWP)로 옮겨 고치므로 학생용·교사용 문서는 편집할 수 있는 워드(.docx)로 만든다. PDF로만 만들지 않는다. 문단 정렬은 기본값 그대로 둔다. 수식과 기호는 복사해도 사라지지 않게 일반 글자로 쓴다(예: v = 2 m/s, F = ma, x², Δt). 수식 개체나 그림으로 넣지 않는다.';
 
 // 출제 결과(문항정보.csv) 검사: 근거 자료가 실제로 넣은 파일인지, 배점 합이 만점인지
 function checkMade(text, cfg) {
@@ -1666,12 +1742,11 @@ function checkMade(text, cfg) {
   for (const n of ['문항', '배점', '근거자료', '위치']) if (ci(n) < 0) errors.push(`"${n}" 칸이 없습니다. 머리글: 문항,배점,근거 자료,위치,참고한 문항,비고`);
   if (errors.length) return { errors, rows };
   const refs = (cfg.refs || []).map(r => r.name);
-  const norm = s => s.replace(/^참고자료[\\/]/, '').trim();
   const seen = new Set(); let sum = Core.F(0n);
   t.slice(1).forEach((r, i) => {
     if (r.every(v => String(v).trim() === '')) return;
     const at = `${i + 2}행`, id = String(r[ci('문항')] ?? '').trim(), pts = String(r[ci('배점')] ?? '').trim();
-    const src = String(r[ci('근거자료')] ?? '').split(/[;；]/).map(norm).filter(Boolean), pos = String(r[ci('위치')] ?? '').trim();
+    const src = Refs.split(r[ci('근거자료')]), pos = String(r[ci('위치')] ?? '').trim();
     const ref = ci('참고한문항') >= 0 ? String(r[ci('참고한문항')] ?? '').trim() : '';
     if (!/^\d+(-\d+)?$/.test(id)) errors.push(`${at}: 문항 번호 "${id}"는 1, 1-1 같은 형식이어야 합니다.`);
     if (seen.has(id)) errors.push(`${at}: 문항 ${id}이(가) 두 번 있습니다.`); seen.add(id);
@@ -1718,10 +1793,8 @@ function perfInstructions(comp, cfg, mode) {
   L.push('');
 
   if (mode === 'make') {
-    const refs = cfg.refs || [];
-    const byRole = role => refs.filter(r => r.role === role).map(r => `참고자료/${r.name}`);
     L.push('## 참고 자료 (교사가 넣은 것만 쓴다)', '');
-    for (const [role, desc] of REF_ROLES) { const list = byRole(role); if (list.length) L.push(`- ${role} — ${desc}`, ...list.map(n => `  - ${n}`)); }
+    L.push(...Refs.md(cfg, REF_ROLES));
     if (cfg.scope?.trim()) L.push('', `출제 범위·성취기준(교사 입력): ${cfg.scope.trim().replace(/\n/g, ' / ')}`);
     L.push('');
     L.push('## 반드시 지킬 것', '');
@@ -1729,7 +1802,7 @@ function perfInstructions(comp, cfg, mode) {
     L.push('2. "문항 형식" 자료가 있으면 발문 방식, 배점 표기, 문항 수와 분량, 조건 제시 방법을 그 자료에 맞춘다. 마음대로 새 형식을 만들지 않는다.');
     L.push('3. "기출·예시 문항"은 그대로 옮기지 않는다. 상황, 수치, 조건을 바꿔 변형하고, 어느 문항을 바탕으로 했는지 적는다. 교사가 그대로 쓰라고 하면 그대로 쓴다.');
     L.push('4. 자료만으로 문항을 만들기 부족하면 지어내지 말고, 어떤 자료가 더 필요한지 교사에게 말하고 멈춘다.');
-    L.push('   - 열리지 않거나 글자가 깨지는 파일(특히 한글 .hwp)이 있으면 내용을 짐작하지 말고, 그 파일을 PDF로 저장해 다시 넣어 달라고 교사에게 말하고 멈춘다. 스캔 PDF는 그림으로 읽고, 읽기 어려운 쪽은 교사에게 알린다.');
+    L.push(READ_RULE);
     L.push('5. 문항마다 근거를 문항정보.csv에 남긴다(아래 형식). 근거를 댈 수 없는 문항은 만들지 않는다.');
     L.push('');
     L.push('## 할 일', '');
@@ -1819,7 +1892,7 @@ const WorkDir = {
     if (h.queryPermission && (await h.queryPermission({ mode: 'readwrite' })) !== 'granted' && (await h.requestPermission({ mode: 'readwrite' })) !== 'granted') throw new Error('작업 폴더를 쓸 권한이 없습니다. 다시 허용해 주세요.');
     return h;
   },
-  folderName(comp) { return [P.gradeYear && P.gradeYear + '학년', P.subject, comp.name].filter(Boolean).join('_').replace(/[\\/:*?"<>|]/g, '_'); },
+  folderName(comp) { return [P.gradeYear && P.gradeYear + '학년', P.subject, comp.name].filter(Boolean).join('_').replace(/[\\/:*?"<>|]/g, '_').replace(/[. ]+$/, ''); },
   async sub(comp) { const r = await this.root(); if (!r) throw new Error('작업 폴더를 먼저 정하세요.'); return r.getDirectoryHandle(this.folderName(comp), { create: true }); },
   async write(dir, name, data) { const fh = await dir.getFileHandle(name, { create: true }); const w = await fh.createWritable(); await w.write(data); await w.close(); },
   async list(dir) { const out = []; for await (const [n, h] of dir.entries()) if (h.kind === 'file') out.push(n); return out.sort(); },
@@ -1930,14 +2003,7 @@ VIEW.perf = () => {
 
     <div class="card"><h3>② 출제 (참고 자료 필수)</h3>
       <div id="pFolder" class="muted">작업 폴더 확인 중…</div>
-      <p class="help">Claude는 여기 넣은 자료 안에서만 출제하고, 문항마다 근거 자료와 쪽을 적어야 합니다. PDF를 권장합니다. 한글 파일은 .hwpx는 되지만 .hwp는 Claude가 못 읽을 수 있으니 PDF로 저장해 넣으세요.</p>
-      <div class="row"><span>참고 자료 넣기</span><input type="file" id="pRef" multiple accept=".pdf,.hwp,.hwpx,.docx,.doc,.pptx,.xlsx,.txt,.md,.jpg,.jpeg,.png"></div>
-      ${(cfg.refs || []).length ? `<table><thead><tr><th>파일</th><th>용도</th><th>상태</th><th></th></tr></thead><tbody>${cfg.refs.map((r, i) => `<tr>
-        <td class="l">${esc(r.name)}</td>
-        <td><select data-refrole="${i}">${REF_ROLES.map(([role]) => `<option ${r.role === role ? 'selected' : ''}>${role}</option>`).join('')}</select></td>
-        <td class="l">${r.saved ? '<span style="color:var(--ok)">작업 폴더에 있음</span>' : perfUI.refFiles?.[r.name] ? '작업 자료 만들 때 복사' : '<span style="color:var(--bad)">다시 골라 주세요</span>'}${/\.hwp$/i.test(r.name) ? '<br><span style="color:var(--warn)">.hwp는 PDF로 저장해 넣는 것을 권장</span>' : ''}</td>
-        <td><button class="b d" data-refdel="${i}">빼기</button></td></tr>`).join('')}</tbody></table>
-        <p class="help">${REF_ROLES.map(([r, d]) => `<b>${r}</b>: ${d}`).join(' · ')}</p>` : '<div class="box warn">참고 자료가 없으면 출제 작업 자료를 만들지 않습니다.</div>'}
+      ${Refs.html(cfg, perfUI, REF_ROLES, '출제')}
       <div class="row"><label style="flex:1">출제 범위·성취기준(선택) <textarea data-p="scope" style="width:100%;min-height:44px" placeholder="예: Ⅱ. 열과 에너지 1~3단원 / [12역에02-03] 열역학 제1법칙…">${esc(cfg.scope || '')}</textarea></label></div>
       <div class="row"><button class="b p" id="pMake">출제 작업 자료 만들기</button><button class="b" id="pMadeCheck">출제 결과 검사</button><input type="file" id="pMadeFile" accept=".csv"></div>
       <div id="pMadeOut">${perfUI.madeMsg || ''}</div>
@@ -1988,17 +2054,7 @@ VIEW.perf = () => {
       catch (err) { alert('제출물을 읽지 못했습니다: ' + err.message); }
       return rerender();
     }
-    if (t.id === 'pRef' && t.files.length) {
-      cfg.refs ||= []; perfUI.refFiles ||= {};
-      for (const f of t.files) {
-        const name = f.name.replace(/[\\/:*?"<>|]/g, '_');
-        const old = cfg.refs.find(r => r.name === name);
-        if (old) old.saved = false; else cfg.refs.push({ name, role: /기출|예시|평가지|시험지/.test(name) ? '기출·예시 문항' : /양식|형식/.test(name) ? '문항 형식' : '출제 범위', saved: false });
-        perfUI.refFiles[name] = f;
-      }
-      save(); return rerender();
-    }
-    if (t.dataset.refrole != null) { cfg.refs[+t.dataset.refrole].role = t.value; save(); return; }
+    if (Refs.onChange(t, cfg, perfUI, REF_ROLES)) return t.id === 'refIn' ? rerender() : undefined;
     if (t.id === 'pMadeFile' && t.files[0]) { perfMadeCheck(await readText(t.files[0]), comp, null); return rerender(); }
     if (t.id === 'pFile' && t.files.length) { await perfLoad([...t.files].map(f => ({ name: f.name, file: f })), comp, null); return rerender(); }
   };
@@ -2014,30 +2070,18 @@ VIEW.perf = () => {
         for (const sid of perfUI.sub.unknown) if (/^\d{5}$/.test(sid) && !P.students.some(s => s.sid === sid)) P.students.push({ sid, name: '', cls: String(+sid.slice(1, 3)), num: String(+sid.slice(3)), pid: '', code: '', scores: {}, src: {} });
         perfUI.sub = buildMasked(perfUI.subRaw); save(); return rerender();
       }
-      if (t.dataset.refdel != null) { const r = cfg.refs.splice(+t.dataset.refdel, 1)[0]; if (perfUI.refFiles) delete perfUI.refFiles[r.name]; save(); return rerender(); }
+      if (Refs.onClick(t, cfg, perfUI)) return rerender();
       if (t.id === 'pMake' || t.id === 'pGrade') {
         const mode = t.id === 'pMake' ? 'make' : 'grade';
         const refs = cfg.refs || [];
-        if (mode === 'make') {
-          if (!refs.length) throw new Error('참고 자료를 하나 이상 넣으세요. 참고 자료 없이는 출제 작업 자료를 만들지 않습니다.');
-          if (!refs.some(r => r.role === '출제 범위')) throw new Error('"출제 범위" 용도의 자료가 하나 이상 있어야 합니다(교과서, 학습지 등).');
-          const lost = refs.filter(r => !r.saved && !perfUI.refFiles?.[r.name]);
-          if (lost.length) throw new Error(`다시 골라야 하는 참고 자료가 있습니다: ${lost.map(r => r.name).join(', ')}`);
-        }
+        if (mode === 'make') Refs.validate(cfg, perfUI, '출제 범위');
         const files = await perfFiles(comp, mode);
         const doc = mode === 'make' ? '출제지시.md' : '채점지시.md';
         let where;
         if (WorkDir.override || (WorkDir.supported && await WorkDir.saved())) {
           const dir = await WorkDir.sub(comp);
           for (const [n, v] of Object.entries(files)) await WorkDir.write(dir, n, v);
-          let copied = 0;
-          if (mode === 'make') {
-            const rd = await dir.getDirectoryHandle('참고자료', { create: true });
-            for (const r of refs) { const f = perfUI.refFiles?.[r.name]; if (f) { await WorkDir.write(rd, r.name, f); r.saved = true; copied++; delete perfUI.refFiles[r.name]; } }
-            const have = await WorkDir.list(rd), miss = refs.filter(r => !have.includes(r.name));
-            if (miss.length) { miss.forEach(r => r.saved = false); save(); throw new Error(`작업 폴더의 참고자료 폴더에 없는 파일이 있습니다: ${miss.map(r => r.name).join(', ')}. 다시 골라 주세요.`); }
-            save();
-          }
+          const copied = mode === 'make' ? await Refs.copy(dir, cfg, perfUI) : 0;
           where = `작업 폴더의 <b>${esc(WorkDir.folderName(comp))}</b> 폴더에 ${Object.keys(files).map(esc).join(', ')}을(를) 저장했습니다.${mode === 'make' ? ` 참고 자료 ${refs.length}개는 그 안의 참고자료 폴더에 있습니다${copied ? `(이번에 ${copied}개 복사)` : ''}.` : ''}`;
         } else {
           for (const [n, v] of Object.entries(files)) download(n, v, n.endsWith('.json') ? 'application/json' : n.endsWith('.csv') ? 'text/csv' : 'text/markdown');
@@ -2117,7 +2161,458 @@ async function perfLoad(list, comp, dir) {
   perfUI.msg = `<div class="box ok"><b>검사 통과.</b> ${runs.map(r => `${esc(r.name)} ${r.rows.length}명`).join(', ')}. 아래에서 확인하고 확정하세요.</div>${warns.length ? `<div class="box warn">${warns.slice(0, 15).map(esc).join('<br>')}${warns.length > 15 ? `<br>… 외 ${warns.length - 15}개` : ''}</div>` : ''}`;
 }
 
-// ⑧ 나이스 업로드 파일
+//<PREP> 수업 준비·지필 출제 (5단계). 만드는 것은 Claude, 프로그램은 설정·지시문·참고 자료 복사·결과 검사만 한다.
+const LESSON_ROLES = [
+  ['수업 자료', '수업 내용은 이 자료 안에서만(교과서, 지도서, 학습지, 수업 PPT)'],
+  ['교육과정·성취기준', '성취기준 코드와 문구는 이 자료에서 그대로 옮김', /교육과정|성취기준/],
+  ['양식·예시', '교사가 쓰던 수업안·활동지·형성평가 양식에 맞춤', /양식|예시|지도안|활동지|형성평가/],
+];
+const LESSON_OUT = [['plan', '차시별 수업안'], ['sheet', '활동지'], ['quiz', '형성평가'], ['material', '학습 자료(슬라이드 개요)']];
+const OUT_FILE = { plan: '수업안', sheet: '활동지', quiz: '형성평가', material: '학습자료' };
+const STD_RE = /\[[^\[\]\s]{4,20}\]/g; // [12물리01-02] 같은 성취기준 코드
+const fnum = f => Xlsx.normNum(Core.fmt(f, 4));
+const CIRC = { '①': '1', '②': '2', '③': '3', '④': '4', '⑤': '5', '⑥': '6', '⑦': '7', '⑧': '8', '⑨': '9' };
+
+const prepUI = { mode: 'exam', cid: null, uid: null, st: {}, msg: {} };
+const stOf = key => (prepUI.st[key] ||= {});
+function examOf(cid) {
+  P.exam ||= {};
+  return (P.exam[cid] ||= { cfg: { selN: '', selPts: '', subN: '', subPts: '', choices: '5', mix: { 상: '20', 중: '50', 하: '30' }, target: '', scope: '', note: '', refs: [] }, plan: null });
+}
+function lessonUnits() { P.lessons ||= { units: [] }; return P.lessons.units; }
+function newUnit() { const u = { id: 'u' + Date.now().toString(36), name: '', periods: '', minutes: '50', standards: '', outputs: { plan: true, sheet: true, quiz: true, material: false }, level: '', note: '', refs: [], info: null }; lessonUnits().push(u); return u; }
+
+// 지필 출제 설정 검사
+function examCheckCfg(cfg, comp) {
+  const errors = [], warns = [];
+  const int = v => /^\d+$/.test(String(v).trim()) ? +v : null;
+  const selN = int(cfg.selN || '0'), subN = int(cfg.subN || '0');
+  if (selN == null) errors.push('선택형 문항 수는 0 이상의 정수여야 합니다.');
+  if (subN == null) errors.push('서답형 문항 수는 0 이상의 정수여야 합니다.');
+  if (!selN && !subN) errors.push('선택형이나 서답형 문항 수를 적으세요.');
+  const sp = Core.parse(cfg.selPts || '0'), bp = Core.parse(cfg.subPts || '0'), max = Core.parse(comp.max);
+  if (!sp) errors.push('선택형 배점 합이 숫자가 아닙니다.');
+  if (!bp) errors.push('서답형 배점 합이 숫자가 아닙니다.');
+  if (selN && sp && Core.cmp(sp, Core.F(0n)) <= 0) errors.push('선택형 문항이 있으면 선택형 배점 합을 적으세요.');
+  if (subN && bp && Core.cmp(bp, Core.F(0n)) <= 0) errors.push('서답형 문항이 있으면 서답형 배점 합을 적으세요.');
+  if (!selN && sp && Core.cmp(sp, Core.F(0n)) > 0) errors.push('선택형 문항 수가 0인데 선택형 배점이 있습니다.');
+  if (!subN && bp && Core.cmp(bp, Core.F(0n)) > 0) errors.push('서답형 문항 수가 0인데 서답형 배점이 있습니다.');
+  if (sp && bp && max && Core.cmp(Core.add(sp, bp), max) !== 0) errors.push(`선택형 ${fnum(sp)}점 + 서답형 ${fnum(bp)}점 = ${fnum(Core.add(sp, bp))}점이 ${comp.name} 만점 ${comp.max}점과 다릅니다.`);
+  const k = int(cfg.choices); if (selN && (k == null || k < 2 || k > 9)) errors.push('선택지 수는 2~9여야 합니다.');
+  const mix = ['상', '중', '하'].map(x => String(cfg.mix?.[x] ?? '').trim());
+  if (mix.some(Boolean)) {
+    if (mix.some(v => !/^\d+(\.\d+)?$/.test(v))) errors.push('난이도 비율(상·중·하)은 숫자로 모두 적거나 모두 비우세요.');
+    else if (Math.abs(mix.reduce((a, v) => a + Number(v), 0) - 100) > 1e-9) errors.push('난이도 비율(상·중·하) 합이 100%가 아닙니다.');
+  }
+  if (cfg.target && (!Core.parse(cfg.target) || Number(cfg.target) > Number(comp.max))) errors.push('목표 평균이 올바르지 않습니다.');
+  if (!(cfg.scope || '').trim()) warns.push('출제 범위·성취기준을 적어 두면 Claude가 범위를 벗어나지 않았는지 확인하기 쉽습니다.');
+  return { errors, warns, selN: selN || 0, subN: subN || 0, k: k || 5 };
+}
+
+function examInstructions(comp, cfg) {
+  const ch = examCheckCfg(cfg, comp);
+  const title = [P.year && P.year + '학년도', P.semester && P.semester + '학기', P.gradeYear && P.gradeYear + '학년', P.subject, comp.name].filter(Boolean).join(' ');
+  const L = [`# 지필평가 출제 지시: ${title}`, '', '이 파일은 교과 관리 프로그램이 만들었다. 아래 순서대로 한다. 프로그램이 결과를 검사하므로 파일 이름과 형식을 그대로 지킨다.', ''];
+  L.push('## 평가 정보', '');
+  L.push(`- 만점: ${comp.max}점`);
+  if (ch.selN) L.push(`- 선택형: ${ch.selN}문항, 배점 합 ${cfg.selPts}점, 선택지 ${ch.k}개(①~${'①②③④⑤⑥⑦⑧⑨'[ch.k - 1]})`);
+  if (ch.subN) L.push(`- 서답형: ${ch.subN}문항, 배점 합 ${cfg.subPts}점`);
+  const mix = ['상', '중', '하'].map(x => cfg.mix?.[x]);
+  if (mix.every(v => String(v ?? '').trim())) L.push(`- 난이도 비율(문항 수 기준): 상 ${mix[0]}%, 중 ${mix[1]}%, 하 ${mix[2]}%`);
+  if (cfg.target) L.push(`- 목표 평균: ${cfg.target}점`);
+  if ((cfg.scope || '').trim()) L.push(`- 출제 범위·성취기준(교사 입력): ${cfg.scope.trim().replace(/\n/g, ' / ')}`);
+  if ((cfg.note || '').trim()) L.push(`- 교사 메모: ${cfg.note.trim().replace(/\n/g, ' / ')}`);
+  L.push('', '## 참고 자료 (교사가 넣은 것만 쓴다)', '', ...Refs.md(cfg, REF_ROLES), '');
+  L.push('## 반드시 지킬 것', '');
+  L.push('1. 문항의 내용(개념, 공식, 수치, 그림, 사례)은 "출제 범위" 자료에 있는 것만 쓴다. 교육과정 밖 개념, 출처를 댈 수 없는 수치와 사례는 넣지 않는다.');
+  L.push('2. "문항 형식" 자료가 있으면 발문 말투, 보기 제시 방식(ㄱ·ㄴ·ㄷ 등), 선지 구성, 배점 표기를 그 자료에 맞춘다.');
+  L.push('3. "기출·예시 문항"은 그대로 내지 않는다. 다음 중 둘 이상을 바꿔 새 문항으로 만든다: 상황·소재, 수치와 조건, 묻는 대상, 자료 형태(그래프·표·그림), 정답 위치와 오답의 함정. 숫자만 바꾼 문항은 같은 문제로 본다.');
+  L.push('4. 자료만으로 문항을 만들기 부족하면 지어내지 말고, 어떤 자료가 더 필요한지 교사에게 말하고 멈춘다.');
+  L.push(READ_RULE);
+  L.push('5. 문항마다 근거(자료 이름과 쪽)를 문항정보표.csv에 남긴다. 근거를 댈 수 없는 문항은 만들지 않는다.');
+  L.push('');
+  L.push('## 할 일', '');
+  L.push('1. 참고 자료를 모두 읽고, 출제 범위에 들어가는 단원과 성취기준을 채팅에 짧게 정리해 교사에게 확인받는다.');
+  let n = 2;
+  if (ch.selN) {
+    L.push(`${n++}. 선택형 ${ch.selN}문항을 만든다.`);
+    L.push('   - 정답은 하나만 있게 한다. 오답 선지는 분명히 틀리되, 학생이 실제로 헷갈릴 만한 내용으로 만든다.');
+    L.push('   - 계산 문항은 직접 끝까지 계산해 정답이 하나인지 확인한다. 보기형은 ㄱ·ㄴ·ㄷ을 하나씩 다시 판정한다.');
+    L.push(`   - 정답 번호를 고르게 나눈다(번호마다 약 ${Math.round(ch.selN / ch.k * 10) / 10}개). 같은 번호가 세 문항 연속 정답이 되지 않게 한다.`);
+  }
+  if (ch.subN) {
+    L.push(`${n++}. 서답형 ${ch.subN}문항을 만든다. 번호는 서답1, 서답2 …, 하위 문항은 서답1-1처럼 적는다.`);
+    L.push('   - 모범 답안을 직접 써 보고, 부분 점수 기준(무엇을 쓰면 몇 점)과 감점 기준(단위 누락, 부호 오류 등)을 정한다.');
+  }
+  L.push(`${n++}. 배점: 선택형 합 ${cfg.selPts || 0}점, 서답형 합 ${cfg.subPts || 0}점, 전체 ${comp.max}점이 정확히 맞게 한다. 다 만든 뒤 배점을 다시 더해 확인한다.`);
+  L.push(`${n++}. 문항마다 난이도(상·중·하)와 예상 정답률(%)을 정한다.${cfg.target ? ` 배점×예상 정답률의 합(예상 평균)이 목표 평균 ${cfg.target}점에 가깝게 문항 난이도를 조정한다.` : ''}`);
+  L.push(`${n++}. 다음 파일을 이 폴더에 만든다.`);
+  L.push('   - 시험지.docx: 학생용. 문항과 배점만. 정답, 근거, 메모는 넣지 않는다.');
+  L.push('   - 정답과해설.docx: 교사용. 문항별 정답, 풀이, 오답 선지가 틀린 이유, 참고한 문항과 바꾼 점.');
+  if (ch.subN) L.push('   - 서답형채점기준.docx: 문항별 모범 답안, 부분 점수, 감점 기준을 표로.');
+  L.push('   - 문항정보표.csv: 아래 형식.');
+  L.push('', '   문항,유형,배점,정답,성취기준,단원,내용,난이도,예상 정답률,근거 자료,위치,참고한 문항,바꾼 점,비고', '');
+  L.push('   - 문항: 선택형은 1, 2, 3 …, 서답형은 서답1, 서답1-1 … . 유형: 선택형 또는 서답형. 배점: 숫자만.');
+  L.push(`   - 정답: 선택형은 번호 하나(1~${ch.k}). 서답형은 짧은 답 또는 "채점기준 참고".`);
+  L.push('   - 성취기준: 코드(예: [12물리01-02]). 단원·내용: 짧게(분석표와 협의록에 그대로 쓰임). 난이도: 상, 중, 하 중 하나. 예상 정답률: 0~100 숫자.');
+  L.push('   - 근거 자료: 참고자료 폴더의 파일 이름 그대로(여러 개면 ;로 구분). 위치: 쪽, 단원, 문항 번호처럼 찾아볼 수 있게.');
+  L.push('   - 참고한 문항: 기출·예시를 바탕으로 했으면 파일과 문항 번호. 그때는 바꾼 점을 꼭 적는다(예: 소재를 엘리베이터로, 그래프를 표로).');
+  L.push('   - 비고: 교사가 복수 정답으로 정한 문항은 "복수 정답"이라고 적는다.');
+  L.push(`${n++}. 다 만들면 채팅에 요약(문항 수, 배점, 예상 평균, 정답 번호 분포)을 보여 주고, 교사에게 "프로그램에서 출제 결과 검사를 누르세요"라고 알린다. 프로그램이 출제검사.txt를 남기면 그대로 고친다.`);
+  L.push('');
+  L.push('## 문서 형식', '', DOC_RULE, '- 해설과 교사용 메모는 개조식으로 짧게 쓴다. 굵은 글씨, 이모지, 영어 섞기를 피한다.', '');
+  return L.join('\n');
+}
+
+// 문항정보표.csv 검사
+function checkExam(text, cfg, comp) {
+  const errors = [], warns = [], rows = [];
+  const ch = examCheckCfg(cfg, comp);
+  const t = Core.parseTable(String(text).replace(/^\ufeff/, ''));
+  if (!t.length) return { errors: ['문항정보표.csv가 비어 있습니다.'], warns, rows };
+  const head = t[0].map(h => String(h).replace(/\s+/g, ''));
+  const ci = n => head.indexOf(n);
+  for (const n of ['문항', '유형', '배점', '정답', '난이도', '예상정답률', '근거자료', '위치']) if (ci(n) < 0) errors.push(`"${n}" 칸이 없습니다.`);
+  if (errors.length) return { errors, warns, rows };
+  const g = (r, n) => ci(n) >= 0 ? String(r[ci(n)] ?? '').trim() : '';
+  const seen = new Set();
+  t.slice(1).forEach((r, i) => {
+    if (r.every(v => String(v).trim() === '')) return;
+    const at = `${i + 2}행`, id = g(r, '문항').replace(/\s+/g, ''), type = g(r, '유형').replace(/\s+/g, '');
+    const x = { id, type, pts: g(r, '배점'), ans: g(r, '정답'), std: g(r, '성취기준'), unit: g(r, '단원'), what: g(r, '내용'), lv: g(r, '난이도'), p: g(r, '예상정답률').replace(/%$/, ''), src: Refs.split(g(r, '근거자료')), pos: g(r, '위치'), ref: g(r, '참고한문항'), chg: g(r, '바꾼점'), note: g(r, '비고') };
+    const W = `${at} 문항 ${id}`;
+    if (type !== '선택형' && type !== '서답형') errors.push(`${W}: 유형 "${type}"은(는) 선택형이나 서답형이어야 합니다.`);
+    if (type === '선택형' && !/^\d+$/.test(id)) errors.push(`${W}: 선택형 문항 번호는 1, 2, 3 …이어야 합니다.`);
+    if (type === '서답형' && !/^서답\d+(-\d+)?$/.test(id)) errors.push(`${W}: 서답형 문항 번호는 서답1, 서답1-1 …이어야 합니다.`);
+    if (seen.has(id)) errors.push(`${at}: 문항 ${id}이(가) 두 번 있습니다.`); seen.add(id);
+    x.f = Core.parse(x.pts); if (!x.f || Core.cmp(x.f, Core.F(0n)) <= 0) { errors.push(`${W}: 배점 "${x.pts}"이(가) 올바르지 않습니다.`); x.f = null; }
+    if (type === '선택형') {
+      const a = x.ans.replace(/[①-⑨]/g, c => CIRC[c]).split(/[,\s/]+/).filter(Boolean);
+      if (!a.length) errors.push(`${W}: 정답이 비어 있습니다.`);
+      else if (a.some(v => !/^\d$/.test(v) || +v < 1 || +v > ch.k)) errors.push(`${W}: 정답 "${x.ans}"은(는) 1~${ch.k} 중 하나여야 합니다.`);
+      else if (a.length > 1) (x.note.includes('복수 정답') ? warns : errors).push(`${W}: 정답이 ${a.length}개(${a.join(', ')})입니다.${x.note.includes('복수 정답') ? ' 교사가 정한 복수 정답인지 확인하세요.' : ' 정답이 하나가 되게 고치거나, 교사가 정한 복수 정답이면 비고에 "복수 정답"이라고 적으세요.'}`);
+      x.a = a.length === 1 && /^\d$/.test(a[0]) && +a[0] >= 1 && +a[0] <= ch.k ? a[0] : '';
+    } else if (type === '서답형' && !x.ans) warns.push(`${W}: 정답 칸이 비어 있습니다("채점기준 참고"라도 적게 하세요).`);
+    if (!['상', '중', '하'].includes(x.lv)) errors.push(`${W}: 난이도 "${x.lv}"은(는) 상, 중, 하 중 하나여야 합니다.`);
+    if (!/^\d+(\.\d+)?$/.test(x.p) || Number(x.p) > 100) errors.push(`${W}: 예상 정답률 "${x.p}"은(는) 0~100 숫자여야 합니다.`);
+    if (!x.src.length) errors.push(`${W}: 근거 자료가 비어 있습니다. 근거 없는 문항은 쓸 수 없습니다.`);
+    for (const s of Refs.unknown(cfg, x.src)) errors.push(`${W}: 근거 자료 "${s}"은(는) 교사가 넣은 참고 자료가 아닙니다.`);
+    if (!x.pos) errors.push(`${W}: 위치(쪽, 단원, 문항 번호)가 비어 있습니다.`);
+    if (x.ref && !x.chg) errors.push(`${W}: 참고한 문항(${x.ref})이 있는데 바꾼 점이 비어 있습니다.`);
+    if (x.ref && x.chg && /^(수치|숫자|값|조건 수치)(만)?\s*(변경|바꿈|바꾸었음|수정)?\.?$/.test(x.chg)) warns.push(`${W}: 바꾼 점이 "${x.chg}"뿐입니다. 숫자만 바꾼 문항은 같은 문제로 봅니다.`);
+    if (!x.std) warns.push(`${W}: 성취기준이 비어 있습니다.`);
+    const codes = (cfg.scope || '').match(STD_RE);
+    if (codes && x.std) for (const c of x.std.match(STD_RE) || []) if (!codes.includes(c)) warns.push(`${W}: 성취기준 ${c}은(는) 교사가 적은 출제 범위에 없습니다.`);
+    rows.push(x);
+  });
+  const sel = rows.filter(x => x.type === '선택형'), sub = rows.filter(x => x.type === '서답형');
+  const sum = list => list.reduce((a, x) => x.f ? Core.add(a, x.f) : a, Core.F(0n));
+  // 번호가 1부터 빠짐없이
+  const selNos = sel.map(x => +x.id).filter(Number.isFinite).sort((a, b) => a - b);
+  selNos.forEach((v, i) => { if (v !== i + 1 && !errors.some(e => e.startsWith('선택형 번호'))) errors.push(`선택형 번호가 1부터 이어지지 않습니다(${i + 1}번 자리에 ${v}번).`); });
+  const subTop = [...new Set(sub.map(x => (/^서답(\d+)/.exec(x.id) || [])[1]).filter(Boolean).map(Number))].sort((a, b) => a - b);
+  subTop.forEach((v, i) => { if (v !== i + 1 && !errors.some(e => e.startsWith('서답형 번호'))) errors.push(`서답형 번호가 서답1부터 이어지지 않습니다(서답${i + 1} 자리에 서답${v}).`); });
+  if (sel.length !== ch.selN) errors.push(`선택형이 ${sel.length}문항입니다. 설정은 ${ch.selN}문항입니다.`);
+  if (subTop.length !== ch.subN) errors.push(`서답형이 ${subTop.length}문항입니다(하위 문항은 묶어서 셈). 설정은 ${ch.subN}문항입니다.`);
+  const sS = sum(sel), bS = sum(sub), tS = Core.add(sS, bS);
+  if (Core.parse(cfg.selPts || '0') && Core.cmp(sS, Core.parse(cfg.selPts || '0')) !== 0) errors.push(`선택형 배점 합 ${fnum(sS)}점이 설정 ${cfg.selPts || 0}점과 다릅니다.`);
+  if (Core.parse(cfg.subPts || '0') && Core.cmp(bS, Core.parse(cfg.subPts || '0')) !== 0) errors.push(`서답형 배점 합 ${fnum(bS)}점이 설정 ${cfg.subPts || 0}점과 다릅니다.`);
+  if (Core.parse(comp.max) && Core.cmp(tS, Core.parse(comp.max)) !== 0) errors.push(`전체 배점 합 ${fnum(tS)}점이 만점 ${comp.max}점과 다릅니다.`);
+  // 정답 번호 분포
+  const dist = Array.from({ length: ch.k }, () => 0);
+  for (const x of sel) if (x.a) dist[+x.a - 1]++;
+  if (sel.length >= ch.k) {
+    const e = sel.length / ch.k;
+    dist.forEach((c, i) => {
+      if (c > Math.ceil(e * 1.5)) warns.push(`정답 ${i + 1}번이 ${c}개로 많습니다(고르게 나누면 약 ${e.toFixed(1)}개).`);
+      if (sel.length >= ch.k * 2 && c === 0) warns.push(`정답 ${i + 1}번이 하나도 없습니다.`);
+    });
+    const ord = sel.slice().sort((a, b) => +a.id - +b.id);
+    for (let i = 0; i + 2 < ord.length; i++) if (ord[i].a && ord[i].a === ord[i + 1].a && ord[i].a === ord[i + 2].a && (i === 0 || ord[i - 1].a !== ord[i].a)) warns.push(`${ord[i].id}~${ord[i + 2].id}번 정답이 모두 ${ord[i].a}번입니다(세 문항 연속).`);
+  }
+  // 난이도 비율과 예상 평균
+  const mixN = { 상: 0, 중: 0, 하: 0 }; rows.forEach(x => { if (mixN[x.lv] != null) mixN[x.lv]++; });
+  const mixP = Object.fromEntries(Object.entries(mixN).map(([k, v]) => [k, rows.length ? v / rows.length * 100 : 0]));
+  if (['상', '중', '하'].every(k => String(cfg.mix?.[k] ?? '').trim())) for (const k of ['상', '중', '하']) if (Math.abs(mixP[k] - Number(cfg.mix[k])) > 10) warns.push(`난이도 "${k}" 비율이 ${mixP[k].toFixed(0)}%입니다(설정 ${cfg.mix[k]}%).`);
+  const em = rows.reduce((a, x) => a + (x.f && /^\d+(\.\d+)?$/.test(x.p) ? Number(fnum(x.f)) * Number(x.p) / 100 : 0), 0);
+  if (cfg.target && Math.abs(em - Number(cfg.target)) > Number(comp.max) * 0.05) warns.push(`예상 평균 ${em.toFixed(1)}점이 목표 평균 ${cfg.target}점과 ${Math.abs(em - Number(cfg.target)).toFixed(1)}점 차이 납니다.`);
+  return { errors, warns, rows, stats: { selN: sel.length, subN: subTop.length, sS: fnum(sS), bS: fnum(bS), tS: fnum(tS), dist, mixN, mixP, em } };
+}
+
+function lessonInstructions(u) {
+  const outs = LESSON_OUT.filter(([k]) => u.outputs?.[k]);
+  const L = [`# 수업 준비 지시: ${[P.gradeYear && P.gradeYear + '학년', P.subject, u.name].filter(Boolean).join(' ')}`, '', '이 파일은 교과 관리 프로그램이 만들었다. 아래 순서대로 한다. 프로그램이 결과를 검사하므로 파일 이름과 형식을 그대로 지킨다.', ''];
+  L.push('## 수업 정보', '');
+  L.push(`- 단원·주제: ${u.name}`, `- 차시: ${u.periods}차시, 차시당 ${u.minutes}분`);
+  if ((u.standards || '').trim()) L.push(`- 성취기준(교사 입력): ${u.standards.trim().replace(/\n/g, ' / ')}`);
+  if ((u.level || '').trim()) L.push(`- 학생 수준·학급 특성: ${u.level.trim().replace(/\n/g, ' / ')}`);
+  if ((u.note || '').trim()) L.push(`- 교사 메모: ${u.note.trim().replace(/\n/g, ' / ')}`);
+  L.push(`- 만들 것: ${outs.map(x => x[1]).join(', ')}`);
+  L.push('', '## 참고 자료 (교사가 넣은 것만 쓴다)', '', ...Refs.md(u, LESSON_ROLES), '');
+  L.push('## 반드시 지킬 것', '');
+  L.push('1. 수업 내용(개념, 예시, 실험, 수치, 그림 설명)은 "수업 자료"에 있는 것만 쓴다. 교과서에 없는 심화 내용이나 출처를 댈 수 없는 사례는 넣지 않는다. 꼭 필요하면 교사에게 먼저 묻는다.');
+  L.push('2. 성취기준 코드와 문구는 교사가 적은 것이나 "교육과정·성취기준" 자료에 있는 것을 그대로 쓴다. 지어내거나 바꿔 쓰지 않는다.');
+  L.push('3. "양식·예시" 자료가 있으면 수업안·활동지·형성평가의 틀과 항목을 그 양식에 맞춘다.');
+  L.push('4. 자료가 부족하면 지어내지 말고, 어떤 자료가 더 필요한지 교사에게 말하고 멈춘다.');
+  L.push(READ_RULE);
+  L.push('');
+  L.push('## 할 일', '');
+  L.push(`1. 참고 자료를 모두 읽고, ${u.periods}차시를 어떻게 나눌지(차시별 주제와 성취기준) 채팅에 표로 보여 주고 교사에게 확인받는다.`);
+  L.push('2. 수업정보.csv를 만든다. 1행 머리글, 한 줄에 한 차시:', '', '   차시,주제,성취기준,학습 목표,주요 활동,형성평가 문항 수,근거 자료,위치', '');
+  L.push(`   - 차시: 1부터 ${u.periods}까지 빠짐없이. 성취기준: 코드(예: [12물리01-02]). 학습 목표: 학생이 할 수 있게 되는 것으로 한 문장.`);
+  L.push('   - 근거 자료: 참고자료 폴더의 파일 이름 그대로(여러 개면 ;). 위치: 쪽이나 단원처럼 찾아볼 수 있게.');
+  let n = 3;
+  for (const [k, name] of outs) {
+    const f = OUT_FILE[k];
+    if (k === 'plan') L.push(`${n++}. ${f}_1차시.docx … ${f}_${u.periods}차시.docx: 차시별 수업안. 학습 목표, 도입·전개·정리 단계와 시간(합이 ${u.minutes}분), 교사 발문과 예상 답, 학생이 자주 틀리는 생각과 짚어 줄 점, 판서 계획, 준비물.`);
+    if (k === 'sheet') L.push(`${n++}. ${f}_1차시.docx …: 학생용 활동지. 이름 칸, 활동 순서, 빈칸·질문. 정답은 따로 ${f}_n차시_답.docx로.`);
+    if (k === 'quiz') L.push(`${n++}. ${f}_1차시.docx …: 형성평가 문항(수업정보.csv의 문항 수만큼)과 정답·해설(같은 파일 끝, 교사용 표시). 계산 문항은 직접 풀어 확인한다.`);
+    if (k === 'material') L.push(`${n++}. ${f}_1차시.md …: 슬라이드 개요. 장마다 제목, 들어갈 내용(글자는 짧게), 그림·영상 자리(무엇을 보여 줄지).`);
+  }
+  L.push(`${n++}. 다 만들면 채팅에 요약을 보여 주고, 교사에게 "프로그램에서 결과 검사를 누르세요"라고 알린다. 프로그램이 수업준비검사.txt를 남기면 그대로 고친다.`);
+  L.push('', '## 문서 형식', '', DOC_RULE, '- 수업안은 학교에서 쓰는 교수·학습 과정안처럼 표로 정리한다. 설명은 개조식으로 짧게. 굵은 글씨, 이모지, 영어 섞기를 피한다.', '');
+  return L.join('\n');
+}
+
+function checkLesson(text, u, files) {
+  const errors = [], warns = [], rows = [];
+  const t = Core.parseTable(String(text).replace(/^\ufeff/, ''));
+  if (!t.length) return { errors: ['수업정보.csv가 비어 있습니다.'], warns, rows };
+  const head = t[0].map(h => String(h).replace(/\s+/g, ''));
+  const ci = n => head.indexOf(n);
+  for (const n of ['차시', '주제', '성취기준', '학습목표', '근거자료', '위치']) if (ci(n) < 0) errors.push(`"${n}" 칸이 없습니다.`);
+  if (errors.length) return { errors, warns, rows };
+  const g = (r, n) => ci(n) >= 0 ? String(r[ci(n)] ?? '').trim() : '';
+  const codes = (u.standards || '').match(STD_RE);
+  t.slice(1).forEach((r, i) => {
+    if (r.every(v => String(v).trim() === '')) return;
+    const at = `${i + 2}행`, x = { no: g(r, '차시').replace(/차시$/, ''), topic: g(r, '주제'), std: g(r, '성취기준'), goal: g(r, '학습목표'), act: g(r, '주요활동'), qn: g(r, '형성평가문항수'), src: Refs.split(g(r, '근거자료')), pos: g(r, '위치') };
+    const W = `${at} ${x.no}차시`;
+    if (!/^\d+$/.test(x.no)) errors.push(`${at}: 차시 "${x.no}"은(는) 숫자여야 합니다.`);
+    if (!x.topic) errors.push(`${W}: 주제가 비어 있습니다.`);
+    if (!x.goal) errors.push(`${W}: 학습 목표가 비어 있습니다.`);
+    if (!x.std) errors.push(`${W}: 성취기준이 비어 있습니다.`);
+    else if (codes) for (const c of x.std.match(STD_RE) || []) if (!codes.includes(c)) errors.push(`${W}: 성취기준 ${c}은(는) 교사가 적은 성취기준에 없습니다.`);
+    if (!x.src.length) errors.push(`${W}: 근거 자료가 비어 있습니다.`);
+    for (const s of Refs.unknown(u, x.src)) errors.push(`${W}: 근거 자료 "${s}"은(는) 교사가 넣은 참고 자료가 아닙니다.`);
+    if (!x.pos) errors.push(`${W}: 위치(쪽, 단원)가 비어 있습니다.`);
+    if (u.outputs?.quiz && x.qn && !/^\d+$/.test(x.qn)) warns.push(`${W}: 형성평가 문항 수 "${x.qn}"이(가) 숫자가 아닙니다.`);
+    rows.push(x);
+  });
+  const nos = rows.map(x => +x.no).filter(Number.isFinite).sort((a, b) => a - b);
+  const want = Number(u.periods) || 0;
+  if (nos.length !== new Set(nos).size) errors.push('같은 차시가 두 번 있습니다.');
+  if (want && (nos.length !== want || nos.some((v, i) => v !== i + 1))) errors.push(`차시가 1~${want}차시로 빠짐없이 있어야 합니다(지금: ${nos.join(', ') || '없음'}).`);
+  if (files) for (const [k, name] of LESSON_OUT) if (u.outputs?.[k]) for (let i = 1; i <= want; i++) {
+    const re = new RegExp(`^${OUT_FILE[k]}_${i}차시\\.`);
+    if (!files.some(f => re.test(f))) warns.push(`${OUT_FILE[k]}_${i}차시 파일이 아직 없습니다(${name}).`);
+  }
+  if (codes) { const used = new Set(rows.flatMap(x => x.std.match(STD_RE) || [])); const miss = codes.filter(c => !used.has(c)); if (miss.length) warns.push(`교사가 적은 성취기준 중 어느 차시에도 없는 것: ${miss.join(', ')}`); }
+  return { errors, warns, rows };
+}
+
+// 확정한 문항정보의 단원·내용을 문항 분석(정오표)에 넣는다. 교사가 이미 적은 칸은 그대로 둔다.
+function linkExamMeta(cid) {
+  const plan = P.exam?.[cid]?.plan, o = P.omr?.[cid];
+  if (!plan || !o) return 0;
+  o.meta ||= {}; let n = 0;
+  for (const x of plan) if (x.type === '선택형') { const m = [x.unit, x.what].filter(Boolean).join(' '); if (m && !o.meta[x.id]) { o.meta[x.id] = m; n++; } }
+  return n;
+}
+
+async function sendWork(folderComp, files, cfg, st, doc, copyRefs) {
+  let where;
+  if (WorkDir.override || (WorkDir.supported && await WorkDir.saved())) {
+    const dir = await WorkDir.sub(folderComp);
+    for (const [n, v] of Object.entries(files)) await WorkDir.write(dir, n, v);
+    const copied = copyRefs ? await Refs.copy(dir, cfg, st) : 0;
+    where = `작업 폴더의 <b>${esc(WorkDir.folderName(folderComp))}</b> 폴더에 ${Object.keys(files).map(esc).join(', ')}을(를) 저장했습니다.${copyRefs ? ` 참고 자료 ${(cfg.refs || []).length}개는 그 안의 참고자료 폴더에 있습니다${copied ? `(이번에 ${copied}개 복사)` : ''}.` : ''}`;
+  } else {
+    for (const [n, v] of Object.entries(files)) download(n, v, n.endsWith('.json') ? 'application/json' : 'text/markdown');
+    where = `${Object.keys(files).map(esc).join(', ')}을(를) 내려받았습니다. Claude 작업 폴더 안 <b>${esc(WorkDir.folderName(folderComp))}</b> 폴더에 넣고, 참고 자료는 그 안에 "참고자료" 폴더를 만들어 같은 이름으로 넣으세요.`;
+  }
+  const say = `${WorkDir.folderName(folderComp)} 폴더의 ${doc} 읽고 그대로 해 줘.`;
+  return `<div class="box ok">${where}<br>Claude 앱에 이렇게 말하세요: <b class="sayText">${esc(say)}</b> <button class="b" data-copysay="1">복사</button></div>`;
+}
+
+const unitFolder = u => ({ name: '수업준비_' + (u.name || '단원') });
+
+VIEW.prep = () => {
+  const exams = P.components.filter(c => c.kind === '지필');
+  const units = lessonUnits();
+  if (!exams.some(c => c.id === prepUI.cid)) prepUI.cid = exams[0]?.id || null;
+  if (!units.some(u => u.id === prepUI.uid)) prepUI.uid = units[0]?.id || null;
+  const mode = prepUI.mode;
+  const comp = exams.find(c => c.id === prepUI.cid), E = comp && examOf(comp.id), cfg = E?.cfg;
+  const u = units.find(x => x.id === prepUI.uid);
+  const key = mode === 'exam' ? 'e:' + prepUI.cid : 'l:' + prepUI.uid, st = stOf(key), msg = prepUI.msg[key] || {};
+  const folder = mode === 'exam' ? comp : u && unitFolder(u);
+  const inp = (attr, v, w = 70, ph = '') => `<input type="text" ${attr} value="${esc(v ?? '')}" style="width:${w}px" placeholder="${ph}">`;
+  let body = '';
+  if (mode === 'exam') {
+    if (!comp) body = '<p class="help">① 기초 설정에 지필평가가 없습니다.</p>';
+    else {
+      const ch = examCheckCfg(cfg, comp);
+      body = `
+      <div class="card"><h3>① 시험과 출제 설정</h3>
+        <div class="row"><label>시험 <select id="xComp">${exams.map(c => `<option value="${c.id}" ${c.id === comp.id ? 'selected' : ''}>${esc(c.name)} (만점 ${esc(c.max)})</option>`).join('')}</select></label></div>
+        <div class="row">
+          <label>선택형 ${inp('data-x="selN"', cfg.selN, 50)}문항</label><label>배점 합 ${inp('data-x="selPts"', cfg.selPts, 60)}점</label><label>선택지 ${inp('data-x="choices"', cfg.choices, 40)}개</label>
+          <label style="margin-left:14px">서답형 ${inp('data-x="subN"', cfg.subN, 50)}문항</label><label>배점 합 ${inp('data-x="subPts"', cfg.subPts, 60)}점</label>
+        </div>
+        <div class="row"><span>난이도 비율(문항 수)</span>${['상', '중', '하'].map(k => `<label>${k} ${inp(`data-mix="${k}"`, cfg.mix?.[k], 45)}%</label>`).join('')}<label style="margin-left:14px">목표 평균 ${inp('data-x="target"', cfg.target, 60)}점</label></div>
+        <div class="row"><label style="flex:1">출제 범위·성취기준 <textarea data-x="scope" style="width:100%;min-height:44px" placeholder="예: Ⅰ. 힘과 운동 1~3단원 / [12물리01-01] [12물리01-02]">${esc(cfg.scope || '')}</textarea></label></div>
+        <div class="row"><label style="flex:1">교사 메모(선택) <textarea data-x="note" style="width:100%;min-height:36px" placeholder="예: 보기형(ㄱㄴㄷ) 5문항 이상, 그래프 해석 문항 포함">${esc(cfg.note || '')}</textarea></label></div>
+        ${ch.errors.length ? `<div class="box err">${ch.errors.map(esc).join('<br>')}</div>` : '<div class="box ok">설정 이상 없음.</div>'}${ch.warns.length ? `<div class="box warn">${ch.warns.map(esc).join('<br>')}</div>` : ''}
+      </div>
+      <div class="card"><h3>② 참고 자료와 작업 자료</h3>
+        <div class="muted pFolder">작업 폴더 확인 중…</div>
+        ${Refs.html(cfg, st, REF_ROLES, '출제')}
+        <div class="row"><button class="b p" id="xMake">출제 작업 자료 만들기</button></div>
+        <div id="xSay">${msg.say || ''}</div>
+      </div>
+      <div class="card"><h3>③ 출제 결과 검사</h3>
+        <p class="help">Claude가 만든 문항정보표.csv를 검사합니다: 배점 합계, 문항 수와 번호, 정답이 하나인지, 정답 번호 쏠림·연속, 난이도 비율, 예상 평균, 근거 자료가 넣은 파일인지, 변형 문항의 바꾼 점.</p>
+        <div class="row"><button class="b p" id="xCheck">작업 폴더에서 검사</button><span class="muted">또는</span><input type="file" id="xFile" accept=".csv"></div>
+        <div>${msg.check || ''}</div>
+        ${E.plan ? `<div class="box ok">확정한 문항정보: ${E.plan.length}문항 (${esc(E.planAt || '')}). 정오표를 불러오면 문항 분석의 단원·내용 칸과 시험 총평에 쓰입니다.</div>` : ''}
+      </div>`;
+    }
+  } else {
+    body = `
+      <div class="card"><h3>① 단원과 수업 설정</h3>
+        <div class="row">${units.length ? `<label>단원 <select id="lUnit">${units.map(x => `<option value="${x.id}" ${x.id === prepUI.uid ? 'selected' : ''}>${esc(x.name || '(이름 없음)')}</option>`).join('')}</select></label>` : ''}<button class="b" id="lAdd">단원 추가</button>${u ? '<button class="b d" id="lDel">이 단원 지우기</button>' : ''}</div>
+        ${u ? `
+        <div class="row"><label>단원·주제 ${inp('data-l="name"', u.name, 260, '예: Ⅱ-1. 열역학 제1법칙')}</label><label>차시 ${inp('data-l="periods"', u.periods, 45)}차시</label><label>차시당 ${inp('data-l="minutes"', u.minutes, 45)}분</label></div>
+        <div class="row"><label style="flex:1">성취기준 <textarea data-l="standards" style="width:100%;min-height:44px" placeholder="예: [12역에02-03] 열역학 제1법칙을 …">${esc(u.standards || '')}</textarea></label></div>
+        <div class="row"><span>만들 것</span>${LESSON_OUT.map(([k, n]) => `<label><input type="checkbox" data-out="${k}" ${u.outputs?.[k] ? 'checked' : ''}> ${n}</label>`).join('')}</div>
+        <div class="row"><label style="flex:1">학생 수준·학급 특성(선택) <textarea data-l="level" style="width:100%;min-height:36px" placeholder="예: 계산 문항을 어려워함, 실험실 수업 1회 가능">${esc(u.level || '')}</textarea></label></div>
+        <div class="row"><label style="flex:1">교사 메모(선택) <textarea data-l="note" style="width:100%;min-height:36px">${esc(u.note || '')}</textarea></label></div>` : '<p class="help">단원을 추가하세요.</p>'}
+      </div>
+      ${u ? `<div class="card"><h3>② 참고 자료와 작업 자료</h3>
+        <div class="muted pFolder">작업 폴더 확인 중…</div>
+        ${Refs.html(u, st, LESSON_ROLES, '수업 준비')}
+        <div class="row"><button class="b p" id="lMake">수업 준비 작업 자료 만들기</button></div>
+        <div id="xSay">${msg.say || ''}</div>
+      </div>
+      <div class="card"><h3>③ 결과 검사</h3>
+        <p class="help">Claude가 만든 수업정보.csv와 파일을 검사합니다: 차시가 빠짐없는지, 성취기준이 교사가 적은 것인지, 근거 자료가 넣은 파일인지, 차시별 파일이 다 있는지.</p>
+        <div class="row"><button class="b p" id="lCheck">작업 폴더에서 검사</button><span class="muted">또는</span><input type="file" id="lFile" accept=".csv"></div>
+        <div>${msg.check || ''}</div>
+        ${u.info ? `<div class="box ok">확정한 차시 계획: ${u.info.length}차시 (${esc(u.infoAt || '')}). 성취기준과 함께 보관되어 세특 작성 때 쓰입니다.</div>` : ''}
+      </div>` : ''}`;
+  }
+  $('#main').innerHTML = `<h2>수업 준비·지필 출제</h2>
+    <p class="help">수업 자료와 시험 문항은 Claude 앱이 만듭니다. 이 화면은 설정과 참고 자료를 작업 폴더에 넘기고, 만들어진 결과가 자료 안에서 나왔는지·배점과 정답이 맞는지 검사합니다.</p>
+    <div class="row"><button class="b ${mode === 'exam' ? 'p' : ''}" data-mode="exam">지필 출제</button><button class="b ${mode === 'lesson' ? 'p' : ''}" data-mode="lesson">수업 준비</button></div>
+    ${body}`;
+
+  (async () => {
+    const box = document.querySelector('.pFolder'); if (!box || !folder) return;
+    if (!WorkDir.supported && !WorkDir.override) { box.innerHTML = '이 브라우저는 작업 폴더를 쓸 수 없습니다(크롬·엣지·웨일 권장). 버튼을 누르면 파일을 내려받으니 Claude 작업 폴더에 옮겨 넣으세요.'; return; }
+    const h = await WorkDir.saved();
+    box.innerHTML = h ? `작업 폴더: <b>${esc(h.name)}</b> › ${esc(WorkDir.folderName(folder))} <button class="b" id="xPick">바꾸기</button>` : '<span style="color:var(--bad)">작업 폴더가 정해지지 않았습니다.</span> <button class="b p" id="xPick">작업 폴더 정하기</button> <span class="muted">Claude 앱에서 쓰는 폴더와 같은 폴더를 고르세요.</span>';
+  })();
+
+  const rerender = () => { const y = window.scrollY; VIEW.prep(); window.scrollTo(0, y); };
+  const setMsg = (k, v) => { (prepUI.msg[key] ||= {})[k] = v; };
+
+  const showExam = (res, dir) => {
+    const s = res.stats;
+    const head = s ? `<table><tbody>
+      <tr><th>선택형</th><td>${s.selN}문항 ${s.sS}점</td><th>서답형</th><td>${s.subN}문항 ${s.bS}점</td><th>합계</th><td>${s.tS}점</td><th>예상 평균</th><td>${s.em.toFixed(1)}점${cfg.target ? ` (목표 ${esc(cfg.target)})` : ''}</td></tr>
+      <tr><th>난이도</th><td colspan="3">상 ${s.mixN.상}(${s.mixP.상.toFixed(0)}%) · 중 ${s.mixN.중}(${s.mixP.중.toFixed(0)}%) · 하 ${s.mixN.하}(${s.mixP.하.toFixed(0)}%)</td><th>정답 분포</th><td colspan="3">${s.dist.map((c, i) => `${'①②③④⑤⑥⑦⑧⑨'[i]} ${c}`).join(' · ')}</td></tr></tbody></table>` : '';
+    const table = res.rows.length ? `<div class="scroll" style="max-height:45vh"><table><thead><tr><th>문항</th><th>유형</th><th>배점</th><th>정답</th><th>난이도</th><th>예상 정답률</th><th>성취기준</th><th>단원·내용</th><th>근거 자료</th><th>위치</th><th>참고한 문항 → 바꾼 점</th></tr></thead><tbody>${res.rows.map(x => `<tr><td>${esc(x.id)}</td><td>${esc(x.type)}</td><td>${esc(x.pts)}</td><td>${esc(x.ans)}</td><td>${esc(x.lv)}</td><td>${esc(x.p)}</td><td>${esc(x.std)}</td><td class="l">${esc([x.unit, x.what].filter(Boolean).join(' '))}</td><td class="l">${esc(x.src.join('; '))}</td><td class="l">${esc(x.pos)}</td><td class="l">${x.ref ? esc(x.ref + ' → ' + x.chg) : ''}</td></tr>`).join('')}</tbody></table></div>` : '';
+    const rep = res.errors.length ? `출제 검사: 고칠 것 ${res.errors.length}개\n\n${res.errors.join('\n')}\n${res.warns.length ? `\n확인할 것\n${res.warns.join('\n')}\n` : ''}` : `출제 검사: 이상 없음 (${res.rows.length}문항)\n${res.warns.length ? `\n확인할 것\n${res.warns.join('\n')}\n` : ''}`;
+    if (dir) WorkDir.write(dir, '출제검사.txt', '\ufeff' + rep.replace(/\n/g, '\r\n')).catch(() => {});
+    prepUI.examRes = res.errors.length ? null : { cid: comp.id, rows: res.rows };
+    setMsg('check', (res.errors.length ? `<div class="box err"><b>고칠 것 ${res.errors.length}개</b>${dir ? ' (작업 폴더의 출제검사.txt에도 적었습니다. Claude에게 "출제검사 보고 고쳐 줘"라고 하세요.)' : ''}<br>${res.errors.slice(0, 30).map(esc).join('<br>')}${res.errors.length > 30 ? `<br>… 외 ${res.errors.length - 30}개` : ''}</div>`
+      : `<div class="box ok"><b>검사 통과.</b> 근거 위치가 맞는지, 문항 내용이 범위 안인지는 표와 시험지를 보고 확인하세요. <button class="b p" id="xConfirm">이 문항정보 확정</button></div>`)
+      + (res.warns.length ? `<div class="box warn"><b>확인할 것</b><br>${res.warns.slice(0, 30).map(esc).join('<br>')}</div>` : '') + head + table);
+  };
+  const showLesson = (res, dir) => {
+    const rep = res.errors.length ? `수업 준비 검사: 고칠 것 ${res.errors.length}개\n\n${res.errors.join('\n')}\n${res.warns.length ? `\n확인할 것\n${res.warns.join('\n')}\n` : ''}` : `수업 준비 검사: 이상 없음 (${res.rows.length}차시)\n${res.warns.length ? `\n확인할 것\n${res.warns.join('\n')}\n` : ''}`;
+    if (dir) WorkDir.write(dir, '수업준비검사.txt', '\ufeff' + rep.replace(/\n/g, '\r\n')).catch(() => {});
+    prepUI.lessonRes = res.errors.length ? null : { uid: u.id, rows: res.rows };
+    const table = res.rows.length ? `<div class="scroll" style="max-height:45vh"><table><thead><tr><th>차시</th><th>주제</th><th>성취기준</th><th>학습 목표</th><th>주요 활동</th><th>근거 자료</th><th>위치</th></tr></thead><tbody>${res.rows.map(x => `<tr><td>${esc(x.no)}</td><td class="l">${esc(x.topic)}</td><td>${esc(x.std)}</td><td class="l">${esc(x.goal)}</td><td class="l">${esc(x.act)}</td><td class="l">${esc(x.src.join('; '))}</td><td class="l">${esc(x.pos)}</td></tr>`).join('')}</tbody></table></div>` : '';
+    setMsg('check', (res.errors.length ? `<div class="box err"><b>고칠 것 ${res.errors.length}개</b>${dir ? ' (작업 폴더의 수업준비검사.txt에도 적었습니다. Claude에게 "수업준비검사 보고 고쳐 줘"라고 하세요.)' : ''}<br>${res.errors.slice(0, 30).map(esc).join('<br>')}</div>`
+      : `<div class="box ok"><b>검사 통과.</b> 근거 위치와 내용은 표와 파일을 보고 확인하세요. <button class="b p" id="lConfirm">이 차시 계획 확정</button></div>`)
+      + (res.warns.length ? `<div class="box warn"><b>확인할 것</b><br>${res.warns.slice(0, 30).map(esc).join('<br>')}</div>` : '') + table);
+  };
+
+  $('#main').onchange = async e => {
+    const t = e.target;
+    try {
+      if (t.id === 'xComp') { prepUI.cid = t.value; return VIEW.prep(); }
+      if (t.id === 'lUnit') { prepUI.uid = t.value; return VIEW.prep(); }
+      if (mode === 'exam' && cfg) {
+        if (Refs.onChange(t, cfg, st, REF_ROLES)) return t.id === 'refIn' ? rerender() : undefined;
+        if (t.dataset.x) { cfg[t.dataset.x] = /^(scope|note)$/.test(t.dataset.x) ? t.value : t.value.trim(); save(); return rerender(); }
+        if (t.dataset.mix) { (cfg.mix ||= {})[t.dataset.mix] = t.value.trim(); save(); return rerender(); }
+        if (t.id === 'xFile' && t.files[0]) { showExam(checkExam(await readText(t.files[0]), cfg, comp), null); return rerender(); }
+      }
+      if (mode === 'lesson' && u) {
+        if (Refs.onChange(t, u, st, LESSON_ROLES)) return t.id === 'refIn' ? rerender() : undefined;
+        if (t.dataset.l) { u[t.dataset.l] = /^(standards|level|note)$/.test(t.dataset.l) ? t.value : t.value.trim(); save(); return rerender(); }
+        if (t.dataset.out) { (u.outputs ||= {})[t.dataset.out] = t.checked; save(); return; }
+        if (t.id === 'lFile' && t.files[0]) { showLesson(checkLesson(await readText(t.files[0]), u, null), null); return rerender(); }
+      }
+    } catch (err) { alert(err.message); }
+  };
+  $('#main').onclick = async e => {
+    const t = e.target;
+    try {
+      if (t.dataset.mode) { prepUI.mode = t.dataset.mode; return VIEW.prep(); }
+      if (t.id === 'xPick') { await WorkDir.pick(); return rerender(); }
+      if (t.dataset.copysay) { navigator.clipboard?.writeText(t.parentElement.querySelector('.sayText').textContent); t.textContent = '복사했습니다'; return; }
+      if (mode === 'exam' && cfg) {
+        if (Refs.onClick(t, cfg, st)) return rerender();
+        if (t.id === 'xMake') {
+          const ch = examCheckCfg(cfg, comp); if (ch.errors.length) throw new Error('출제 설정을 먼저 고치세요: ' + ch.errors[0]);
+          Refs.validate(cfg, st, '출제 범위');
+          const files = { '지필출제지시.md': examInstructions(comp, cfg), '출제정보.json': JSON.stringify({ 과목: P.subject, 학년: P.gradeYear, 학년도: P.year, 학기: P.semester, 시험: comp.name, 만점: comp.max, 선택형: { 문항수: ch.selN, 배점합: cfg.selPts || '0', 선택지: ch.k }, 서답형: { 문항수: ch.subN, 배점합: cfg.subPts || '0' }, 난이도비율: cfg.mix, 목표평균: cfg.target || null, 범위: cfg.scope, 참고자료: (cfg.refs || []).map(r => ({ 파일: r.name, 용도: r.role })) }, null, 2) };
+          setMsg('say', await sendWork(comp, files, cfg, st, '지필출제지시.md', true)); return rerender();
+        }
+        if (t.id === 'xCheck') {
+          const dir = await WorkDir.sub(comp);
+          if (!(await WorkDir.list(dir)).includes('문항정보표.csv')) { setMsg('check', '<div class="box warn">작업 폴더에 문항정보표.csv가 아직 없습니다.</div>'); return rerender(); }
+          showExam(checkExam(await (await WorkDir.read(dir, '문항정보표.csv')).text(), cfg, comp), dir); return rerender();
+        }
+        if (t.id === 'xConfirm' && prepUI.examRes?.cid === comp.id) {
+          E.plan = prepUI.examRes.rows.map(x => ({ id: x.id, type: x.type, pts: x.pts, ans: x.ans, std: x.std, unit: x.unit, what: x.what, lv: x.lv, p: x.p, src: x.src.join('; '), pos: x.pos, ref: x.ref, chg: x.chg }));
+          E.planAt = new Date().toLocaleString('ko-KR'); const n = linkExamMeta(comp.id); save();
+          setMsg('check', `<div class="box ok">문항정보 ${E.plan.length}문항을 확정했습니다.${n ? ` 이미 불러온 정오표의 단원·내용 칸 ${n}개를 채웠습니다.` : ''}</div>`); return rerender();
+        }
+      }
+      if (mode === 'lesson') {
+        if (t.id === 'lAdd') { prepUI.uid = newUnit().id; save(); return rerender(); }
+        if (!u) return;
+        if (Refs.onClick(t, u, st)) return rerender();
+        if (t.id === 'lDel') { if (!confirm(`"${u.name || '이름 없음'}" 단원 설정을 지울까요? 작업 폴더의 파일은 그대로 남습니다.`)) return; units.splice(units.indexOf(u), 1); save(); return rerender(); }
+        if (t.id === 'lMake') {
+          if (!u.name) throw new Error('단원·주제를 적으세요.');
+          if (!/^\d+$/.test(u.periods || '') || +u.periods < 1) throw new Error('차시 수를 적으세요.');
+          if (!/^\d+$/.test(u.minutes || '') || +u.minutes < 1) throw new Error('차시당 시간(분)을 적으세요.');
+          if (!LESSON_OUT.some(([k]) => u.outputs?.[k])) throw new Error('만들 것을 하나 이상 고르세요.');
+          Refs.validate(u, st, '수업 자료');
+          setMsg('say', await sendWork(unitFolder(u), { '수업준비지시.md': lessonInstructions(u) }, u, st, '수업준비지시.md', true)); return rerender();
+        }
+        if (t.id === 'lCheck') {
+          const dir = await WorkDir.sub(unitFolder(u)), files = await WorkDir.list(dir);
+          if (!files.includes('수업정보.csv')) { setMsg('check', '<div class="box warn">작업 폴더에 수업정보.csv가 아직 없습니다.</div>'); return rerender(); }
+          showLesson(checkLesson(await (await WorkDir.read(dir, '수업정보.csv')).text(), u, files), dir); return rerender();
+        }
+        if (t.id === 'lConfirm' && prepUI.lessonRes?.uid === u.id) {
+          u.info = prepUI.lessonRes.rows.map(x => ({ no: x.no, topic: x.topic, std: x.std, goal: x.goal, act: x.act, src: x.src.join('; '), pos: x.pos }));
+          u.infoAt = new Date().toLocaleString('ko-KR'); save();
+          setMsg('check', `<div class="box ok">${u.info.length}차시 계획을 확정했습니다.</div>`); return rerender();
+        }
+      }
+    } catch (err) { if (err.name === 'AbortError') return; alert(err.message); }
+  };
+};
+
+// ⑨ 나이스 업로드 파일
 VIEW.export = () => {
   $('#main').oninput = $('#main').onchange = $('#main').onclick = null;
   $('#main').innerHTML = `
@@ -2181,7 +2676,7 @@ async function makePerfUpload(file) {
   }
 }
 
-// ⑦ 가명 처리
+// ⑩ 가명 처리
 let pending = null;
 VIEW.pseudo = () => {
   $('#main').oninput = $('#main').onchange = null;
