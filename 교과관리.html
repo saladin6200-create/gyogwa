@@ -26,6 +26,10 @@
   td input[type=text] { width:100%; min-width:60px; text-align:center; border-color:transparent; background:transparent; }
   td input[type=text]:focus { border-color:var(--main); background:#fff; outline:none; }
   td input.bad { background:#fde3e3; border-color:var(--bad); }
+  td input.st { background:#fff3cd; }
+  .card { border:1px solid var(--line); border-radius:6px; padding:10px 14px; margin:12px 0; }
+  .card h3 { margin:0 0 6px; }
+  .muted { color:#667; }
   button.b { font:inherit; padding:6px 12px; border:1px solid #9aa4b5; background:#fff; border-radius:4px; cursor:pointer; }
   button.b.p { background:var(--main); color:#fff; border-color:var(--main); }
   button.b.d { color:var(--bad); border-color:var(--bad); }
@@ -48,7 +52,7 @@
 <body>
 <header>
   <h1>교과 관리 프로그램</h1>
-  <span class="sub">1단계: 기초 설정 · 명단 · 성적 합산과 등급 · 가명 처리</span>
+  <span class="sub">나이스 파일 불러오기 · 성적 합산과 5등급 · 나이스 업로드 파일 · 가명 처리</span>
   <span class="sub" id="saveState"></span>
 </header>
 <nav id="nav"></nav>
@@ -89,6 +93,18 @@ const Core = (() => {
   };
   const GRADE_CUTS = [10, 34, 66, 90]; // 누적 비율(%)
 
+  // 점수 칸의 값 종류: 빈칸 / 점수 / 결시(인정점 필요) / 학적 변동(석차 인원에서 제외) / 알 수 없음
+  const REMOVED = ['전출', '전학', '자퇴', '퇴학', '제적', '유예', '면제', '휴학', '학업중단', '사망'];
+  function classify(raw) {
+    const s = String(raw ?? '').trim();
+    if (s === '') return 'empty';
+    if (NUM_RE.test(s)) return 'score';
+    const t = s.replace(/\s/g, '');
+    if (REMOVED.some(w => t.includes(w))) return 'removed';
+    if (/결$|결시/.test(t)) return 'absent';
+    return 'invalid';
+  }
+
   // 등급: 동점자는 중간 석차((석차 + 석차+동점자수-1)/2)의 백분율로 판정
   function gradeOf(rank, ties, n) {
     const v = B(2 * rank + ties - 1) * 100n;      // 중간석차×2×100
@@ -118,24 +134,34 @@ const Core = (() => {
     for (const [sid, k] of seen) if (k > 1) errors.push(`학번 ${sid}이(가) ${k}번 들어 있습니다.`);
     if (!p.students.length) errors.push('학생 명단이 없습니다.');
 
-    let missStu = 0, missCell = 0;
+    let missStu = 0, missCell = 0, absentNo = 0;
     const rows = p.students.map(s => {
       let total = F(0n), complete = true, miss = 0;
       const conv = {};
+      const removed = comps.map(c => String(s.scores?.[c.id] ?? '').trim()).find(v => classify(v) === 'removed');
+      if (removed) return { s, conv, total: null, excluded: removed, key: null, rawInt: null, rank: null, ties: null, grade: null, ach: null };
       for (const c of comps) {
-        const raw = String(s.scores?.[c.id] ?? '').trim();
-        if (raw === '') { complete = false; miss++; continue; }
+        let raw = String(s.scores?.[c.id] ?? '').trim();
+        const kind = classify(raw);
+        if (kind === 'empty') { complete = false; miss++; continue; }
+        if (kind === 'invalid') { errors.push(`${s.sid} [${c.name}] "${raw}"은(는) 점수나 결시 표시가 아닙니다.`); complete = false; continue; }
+        if (kind === 'absent') {
+          const rg = String(s.recog?.[c.id] ?? '').trim();
+          if (rg === '') { absentNo++; complete = false; continue; }
+          if (!parse(rg)) { errors.push(`${s.sid} [${c.name}] 인정점 "${rg}"은(는) 숫자가 아닙니다.`); complete = false; continue; }
+          raw = rg;
+        }
         const v = parse(raw);
-        if (!v) { errors.push(`${s.sid} [${c.name}] 점수 "${raw}"은(는) 숫자가 아닙니다.`); complete = false; continue; }
         if (c.maxF && cmp(v, c.maxF) > 0) { errors.push(`${s.sid} [${c.name}] 점수 ${raw}이(가) 만점 ${c.max}을(를) 넘습니다.`); complete = false; continue; }
         if (!c.maxF || !c.wF) { complete = false; continue; }
         conv[c.id] = div(mul(v, c.wF), c.maxF);
         total = add(total, conv[c.id]);
       }
       if (miss) { missStu++; missCell += miss; }
-      return { s, conv, total: complete ? total : null, key: null, rawInt: null, rank: null, ties: null, grade: null, ach: null };
+      return { s, conv, total: complete ? total : null, excluded: '', key: null, rawInt: null, rank: null, ties: null, grade: null, ach: null };
     });
     if (missStu) errors.push(`점수가 입력되지 않은 학생이 ${missStu}명(빈 칸 ${missCell}개) 있습니다.`);
+    if (absentNo) errors.push(`결시 인정점이 입력되지 않은 칸이 ${absentNo}개 있습니다. (④ 점수 입력 아래 "결시자 인정점"에서 입력)`);
 
     const done = rows.filter(r => r.total);
     const digits = p.totalDigits;
@@ -169,7 +195,7 @@ const Core = (() => {
         grades: count(r => r.grade), achs: count(r => r.ach),
       };
     }
-    return { errors, warnings, rows, comps, stats, type, final: errors.length === 0 };
+    return { errors, warnings, rows, comps, stats, type, excluded: rows.filter(r => r.excluded).length, final: errors.length === 0 };
   }
 
   // 임시 번호(S0001~S9999)를 무작위로 붙인다. 이미 있는 번호는 바꾸지 않는다.
@@ -238,9 +264,313 @@ const Core = (() => {
     return { errors, updates, missing };
   }
 
-  return { parse, add, mul, div, cmp, fmt, roundF, F, gradeOf, compute, assignCodes, parseTable, toCSV, checkImport, TYPES, GRADE_CUTS };
+  return { parse, add, mul, div, cmp, fmt, roundF, F, gradeOf, compute, classify, REMOVED, assignCodes, parseTable, toCSV, checkImport, TYPES, GRADE_CUTS };
 })();
 //</CORE>
+</script>
+
+<script>
+//<XLSX>
+// 엑셀(.xlsx) 파일을 외부 도구 없이 읽고, 칸 값만 바꿔 다시 저장한다. 원본 양식의 다른 부분은 그대로 둔다.
+const Xlsx = (() => {
+  const td = new TextDecoder('utf-8'), te = new TextEncoder();
+  const NS_REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+  const NS_XML = 'http://www.w3.org/XML/1998/namespace';
+
+  async function inflateRaw(u8) {
+    const ds = new DecompressionStream('deflate-raw');
+    return new Uint8Array(await new Response(new Blob([u8]).stream().pipeThrough(ds)).arrayBuffer());
+  }
+  async function unzip(buf) {
+    const u8 = new Uint8Array(buf), dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
+    let e = -1;
+    for (let i = u8.length - 22; i >= Math.max(0, u8.length - 65557); i--) if (dv.getUint32(i, true) === 0x06054b50) { e = i; break; }
+    if (e < 0) throw new Error('엑셀(.xlsx) 파일이 아닙니다. 나이스에서 내려받은 파일을 그대로 넣어 주세요.');
+    const n = dv.getUint16(e + 10, true); let p = dv.getUint32(e + 16, true);
+    const out = [];
+    for (let k = 0; k < n; k++) {
+      if (dv.getUint32(p, true) !== 0x02014b50) throw new Error('엑셀 파일 구조가 손상되었습니다.');
+      const method = dv.getUint16(p + 10, true), csize = dv.getUint32(p + 20, true);
+      const nl = dv.getUint16(p + 28, true), xl = dv.getUint16(p + 30, true), cl = dv.getUint16(p + 32, true);
+      const lho = dv.getUint32(p + 42, true);
+      const name = td.decode(u8.subarray(p + 46, p + 46 + nl));
+      const start = lho + 30 + dv.getUint16(lho + 26, true) + dv.getUint16(lho + 28, true);
+      const raw = u8.subarray(start, start + csize);
+      let data;
+      if (method === 0) data = raw.slice();
+      else if (method === 8) data = await inflateRaw(raw);
+      else throw new Error('지원하지 않는 압축 방식입니다.');
+      out.push({ name, data });
+      p += 46 + nl + xl + cl;
+    }
+    return out;
+  }
+  const CRC = (() => { const t = new Uint32Array(256); for (let i = 0; i < 256; i++) { let c = i; for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; t[i] = c >>> 0; } return t; })();
+  const crc32 = u8 => { let c = 0xFFFFFFFF; for (let i = 0; i < u8.length; i++) c = CRC[(c ^ u8[i]) & 255] ^ (c >>> 8); return (c ^ 0xFFFFFFFF) >>> 0; };
+  // 압축 없이(저장 방식) 묶는다. 엑셀과 나이스 모두 읽을 수 있는 표준 형식.
+  function zip(entries) {
+    const chunks = [], central = []; let off = 0;
+    for (const { name, data } of entries) {
+      const nb = te.encode(name), crc = crc32(data);
+      const h = new DataView(new ArrayBuffer(30 + nb.length));
+      h.setUint32(0, 0x04034b50, true); h.setUint16(4, 20, true); h.setUint16(6, 0x0800, true); h.setUint16(8, 0, true);
+      h.setUint16(10, 0, true); h.setUint16(12, 0x21, true); h.setUint32(14, crc, true);
+      h.setUint32(18, data.length, true); h.setUint32(22, data.length, true); h.setUint16(26, nb.length, true); h.setUint16(28, 0, true);
+      new Uint8Array(h.buffer).set(nb, 30);
+      const c = new DataView(new ArrayBuffer(46 + nb.length));
+      c.setUint32(0, 0x02014b50, true); c.setUint16(4, 20, true); c.setUint16(6, 20, true); c.setUint16(8, 0x0800, true); c.setUint16(10, 0, true);
+      c.setUint16(12, 0, true); c.setUint16(14, 0x21, true); c.setUint32(16, crc, true); c.setUint32(20, data.length, true); c.setUint32(24, data.length, true);
+      c.setUint16(28, nb.length, true); c.setUint32(42, off, true);
+      new Uint8Array(c.buffer).set(nb, 46);
+      chunks.push(new Uint8Array(h.buffer), data); central.push(new Uint8Array(c.buffer));
+      off += 30 + nb.length + data.length;
+    }
+    const csize = central.reduce((a, b) => a + b.length, 0);
+    const e = new DataView(new ArrayBuffer(22));
+    e.setUint32(0, 0x06054b50, true); e.setUint16(8, entries.length, true); e.setUint16(10, entries.length, true);
+    e.setUint32(12, csize, true); e.setUint32(16, off, true);
+    return new Blob([...chunks, ...central, new Uint8Array(e.buffer)], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+  }
+
+  const colNum = ref => { let n = 0; for (const ch of /^[A-Z]+/.exec(ref)[0]) n = n * 26 + ch.charCodeAt(0) - 64; return n; };
+  const colName = n => { let s = ''; while (n > 0) { const r = (n - 1) % 26; s = String.fromCharCode(65 + r) + s; n = (n - 1 - r) / 26; } return s; };
+  const unesc = s => s.replace(/_x([0-9A-Fa-f]{4})_/g, (_, h) => String.fromCharCode(parseInt(h, 16))).replace(/\r\n?/g, '\n');
+  const textOf = el => { let s = ''; for (const t of el.getElementsByTagName('t')) { if (t.parentNode.localName !== 'rPh') s += t.textContent; } return unesc(s); };
+  // 엑셀이 68.1을 68.099999999999994로 저장하는 경우가 있어 12자리에서 정리한다.
+  const normNum = v => { const x = Number(v); return Number.isFinite(x) ? String(Number(x.toPrecision(12))) : String(v); };
+
+  class Sheet {
+    constructor(book, name, path) {
+      this.book = book; this.name = name; this.path = path;
+      this.doc = book.xml(path);
+      if (!this.doc) throw new Error(`시트 [${name}]을(를) 찾을 수 없습니다.`);
+      this.ns = this.doc.documentElement.namespaceURI;
+      this.data = this.doc.getElementsByTagName('sheetData')[0];
+      this.cells = new Map(); this.rowEls = new Map(); this.maxRow = 0; this.maxCol = 0;
+      let rn = 0;
+      for (const r of this.data.children) {
+        if (r.localName !== 'row') continue;
+        rn = r.hasAttribute('r') ? +r.getAttribute('r') : rn + 1;
+        this.rowEls.set(rn, r); this.maxRow = Math.max(this.maxRow, rn);
+        let cn = 0;
+        for (const c of r.children) {
+          if (c.localName !== 'c') continue;
+          if (c.hasAttribute('r')) cn = colNum(c.getAttribute('r')); else cn++;
+          const ref = colName(cn) + rn;
+          this.cells.set(ref, c); this.maxCol = Math.max(this.maxCol, cn);
+        }
+      }
+    }
+    val(ref) {
+      const c = this.cells.get(ref); if (!c) return '';
+      const t = c.getAttribute('t'), v = c.getElementsByTagName('v')[0]?.textContent ?? '';
+      if (t === 's') return this.book.ss[+v] ?? '';
+      if (t === 'inlineStr') { const is = c.getElementsByTagName('is')[0]; return is ? textOf(is) : ''; }
+      if (t === 'str' || t === 'e' || t === 'b') return unesc(v);
+      return v === '' ? '' : normNum(v);
+    }
+    at(row, col) { return this.val(colName(col) + row); }
+    text(row, col) { return String(this.at(row, col)).trim(); }
+    cellEl(ref) {
+      let c = this.cells.get(ref); if (c) return c;
+      const rn = +/\d+$/.exec(ref)[0], cn = colNum(ref);
+      let row = this.rowEls.get(rn);
+      if (!row) {
+        row = this.doc.createElementNS(this.ns, 'row'); row.setAttribute('r', rn);
+        const after = [...this.rowEls.keys()].filter(k => k > rn).sort((a, b) => a - b)[0];
+        this.data.insertBefore(row, after ? this.rowEls.get(after) : null); this.rowEls.set(rn, row);
+      }
+      row.removeAttribute('spans');
+      c = this.doc.createElementNS(this.ns, 'c'); c.setAttribute('r', ref);
+      const next = [...row.children].find(x => x.localName === 'c' && x.hasAttribute('r') && colNum(x.getAttribute('r')) > cn);
+      row.insertBefore(c, next || null);
+      for (let k = rn - 1; k >= 1; k--) { const up = this.cells.get(colName(cn) + k); if (up && up.getAttribute('s')) { c.setAttribute('s', up.getAttribute('s')); break; } }
+      this.cells.set(ref, c); this.maxRow = Math.max(this.maxRow, rn); this.maxCol = Math.max(this.maxCol, cn);
+      return c;
+    }
+    // type 'n' = 숫자, 's' = 글자
+    set(ref, value, type) {
+      const c = this.cellEl(ref);
+      while (c.firstChild) c.removeChild(c.firstChild);
+      c.removeAttribute('t');
+      this.book.dirty.add(this.path);
+      if (value === '' || value == null) return;
+      if (type === 'n') { const v = this.doc.createElementNS(this.ns, 'v'); v.textContent = String(value); c.appendChild(v); return; }
+      const i = this.book.addString(String(value));
+      if (i == null) {
+        c.setAttribute('t', 'inlineStr');
+        const is = this.doc.createElementNS(this.ns, 'is'), t = this.doc.createElementNS(this.ns, 't');
+        t.setAttributeNS(NS_XML, 'xml:space', 'preserve'); t.textContent = String(value); is.appendChild(t); c.appendChild(is);
+      } else {
+        c.setAttribute('t', 's');
+        const v = this.doc.createElementNS(this.ns, 'v'); v.textContent = String(i); c.appendChild(v);
+      }
+    }
+  }
+
+  class Book {
+    static async open(buf) {
+      const b = new Book();
+      b.entries = await unzip(buf); b.docs = new Map(); b.dirty = new Set();
+      const wb = b.xml('xl/workbook.xml');
+      if (!wb) throw new Error('엑셀 통합 문서가 아닙니다.');
+      const rels = b.xml('xl/_rels/workbook.xml.rels');
+      const relList = rels ? [...rels.getElementsByTagName('Relationship')] : [];
+      const ssRel = relList.find(r => /sharedStrings$/.test(r.getAttribute('Type') || ''));
+      b.ssPath = ssRel ? Book.target(ssRel.getAttribute('Target')) : 'xl/sharedStrings.xml';
+      b.ss = [];
+      const sx = b.xml(b.ssPath);
+      if (sx) for (const si of sx.getElementsByTagName('si')) b.ss.push(textOf(si));
+      b.sheets = [];
+      for (const sh of wb.getElementsByTagName('sheet')) {
+        const rid = sh.getAttributeNS(NS_REL, 'id') || sh.getAttribute('r:id');
+        const rel = relList.find(r => r.getAttribute('Id') === rid);
+        if (rel) b.sheets.push(new Sheet(b, sh.getAttribute('name'), Book.target(rel.getAttribute('Target'))));
+      }
+      if (!b.sheets.length) throw new Error('시트가 없습니다.');
+      return b;
+    }
+    static target(t) { return t.startsWith('/') ? t.slice(1) : 'xl/' + t.replace(/^\.\//, ''); }
+    get(name) { return this.entries.find(e => e.name === name)?.data; }
+    xml(name) {
+      if (this.docs.has(name)) return this.docs.get(name);
+      const d = this.get(name); if (!d) return null;
+      const doc = new DOMParser().parseFromString(td.decode(d), 'application/xml');
+      if (doc.getElementsByTagName('parsererror').length) throw new Error(`${name}을(를) 읽을 수 없습니다.`);
+      this.docs.set(name, doc); return doc;
+    }
+    addString(text) {
+      const doc = this.xml(this.ssPath); if (!doc) return null;
+      const sst = doc.documentElement, ns = sst.namespaceURI;
+      const si = doc.createElementNS(ns, 'si'), t = doc.createElementNS(ns, 't');
+      t.setAttributeNS(NS_XML, 'xml:space', 'preserve'); t.textContent = text;
+      si.appendChild(t); sst.appendChild(si); this.ss.push(text);
+      sst.setAttribute('uniqueCount', String(this.ss.length));
+      sst.setAttribute('count', String(Number(sst.getAttribute('count') || 0) + 1));
+      this.dirty.add(this.ssPath);
+      return this.ss.length - 1;
+    }
+    toBlob() {
+      const ser = new XMLSerializer();
+      return zip(this.entries.map(e => {
+        if (!this.dirty.has(e.name)) return e;
+        let s = ser.serializeToString(this.docs.get(e.name));
+        if (!s.startsWith('<?xml')) s = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\r\n' + s;
+        return { name: e.name, data: te.encode(s) };
+      }));
+    }
+  }
+  return { Book, colName, colNum, normNum, crc32 };
+})();
+//</XLSX>
+</script>
+
+<script>
+//<NAIS>
+// 나이스 파일 모양을 알아보고 필요한 값만 꺼낸다.
+const Nais = (() => {
+  const clean = s => String(s ?? '').replace(/\s+/g, '');
+  const normSubj = s => String(s ?? '').replace(/^[^:]*:/, '').replace(/\(\s*\d+\s*\)\s*$/, '').replace(/\s+/g, '');
+  const KIND = { examAll: '정기고사 전체 학급 일람표', examClass: '정기고사 학급 일람표', omr: '학생별 정오표', perf: '수행평가 일괄등록 양식', seteuk: '과목 세특 양식', report: '보고서 제출 자료' };
+
+  function detect(sh) {
+    const a1 = clean(sh.at(1, 1));
+    if (a1 === '과목' && clean(sh.at(1, 2)) === '반' && clean(sh.at(1, 3)) === '번호') return 'perf';
+    if (a1 === '학년도' && clean(sh.at(1, 10)).includes('세부능력')) return 'seteuk';
+    if (a1 === '순번' && clean(sh.at(1, 3)) === '학번') return 'report';
+    for (let r = 1; r <= Math.min(sh.maxRow, 20); r++) {
+      const a = clean(sh.at(r, 1));
+      if (a === '반번호') return 'examAll';
+      if (a === '반/번호') {
+        if (clean(sh.at(r, 4)) === '점수') return 'examClass';
+        if (clean(sh.at(r, 3)) === '번호' && clean(sh.at(r, 4)) === '1') return 'omr';
+      }
+    }
+    return null;
+  }
+
+  function info(sh, upto) {
+    let s = '';
+    for (let r = 1; r < upto; r++) for (let c = 1; c <= sh.maxCol; c++) s += ' ' + sh.at(r, c);
+    const g = re => ((re.exec(s) || [])[1] || '').trim();
+    return {
+      year: g(/(\d{4})\s*학년도/), sem: g(/(\d)\s*학기/), grade: g(/(\d)\s*학년(?!도)/),
+      exam: g(/(?:^|\s)고사\s*:\s*(\S+)/), subject: g(/교과목\s*:\s*(.+?)(?=\s{2,}|\s+\S*만점|$)/),
+      max: (m => m ? Xlsx.normNum(m) : '')(g(/만점\s*:\s*([\d.]+)/)), room: g(/(\d+)\s*강의실/),
+    };
+  }
+
+  function examAll(sh) {
+    let hr = 0;
+    for (let r = 1; r <= sh.maxRow; r++) if (clean(sh.at(r, 1)) === '반번호') { hr = r; break; }
+    const cols = [];
+    for (let c = 2; c <= sh.maxCol; c++) { const v = clean(sh.at(hr, c)); if (/^\d+$/.test(v)) cols.push({ c, cls: +v }); }
+    const entries = [], check = { count: {}, total: {} };
+    for (let r = hr + 1; r <= sh.maxRow; r++) {
+      const a = clean(sh.at(r, 1));
+      if (/^\d+$/.test(a)) {
+        for (const { c, cls } of cols) { const v = sh.text(r, c); if (v !== '') entries.push({ cls, num: +a, value: v }); }
+      } else if (a === '응시생수') cols.forEach(({ c, cls }) => { const n = parseInt(clean(sh.at(r, c))); if (!isNaN(n)) check.count[cls] = n; });
+      else if (a === '총점') cols.forEach(({ c, cls }) => { const v = clean(sh.at(r, c)); if (v) check.total[cls] = v; });
+    }
+    return { kind: 'examAll', ...info(sh, hr), classes: cols.map(x => x.cls), entries, check };
+  }
+
+  function examClass(sh) {
+    let hr = 0;
+    for (let r = 1; r <= sh.maxRow; r++) if (clean(sh.at(r, 1)) === '반/번호') { hr = r; break; }
+    let cScore = 4, cAbs = 5;
+    for (let c = 2; c <= sh.maxCol; c++) { const h = clean(sh.at(hr, c)); if (h === '점수') cScore = c; if (h === '결시명칭') cAbs = c; }
+    const entries = [], check = { count: {}, total: {} };
+    let cls = null, seenCount = false, seenTotal = false;
+    for (let r = hr + 1; r <= sh.maxRow; r++) {
+      const a = clean(sh.at(r, 1)), m = /^(\d+)\/(\d+)$/.exec(a);
+      if (m) {
+        cls = +m[1];
+        const score = sh.text(r, cScore), abs = sh.text(r, cAbs);
+        entries.push({ cls, num: +m[2], pid: sh.text(r, 2), value: score !== '' ? score : abs });
+      } else if (a === '응시생수' && !seenCount) { seenCount = true; const n = parseInt(clean(sh.at(r, cScore))); if (!isNaN(n) && cls != null) check.count[cls] = n; }
+      else if (a === '총점' && !seenTotal) { seenTotal = true; const v = clean(sh.at(r, cScore)); if (v && cls != null) check.total[cls] = v; }
+    }
+    return { kind: 'examClass', ...info(sh, hr), classes: cls == null ? [] : [cls], entries, check };
+  }
+
+  function perf(sh, fileName = '') {
+    const areas = [];
+    for (let c = 5; c <= sh.maxCol; c++) {
+      const name = sh.text(1, c); if (!name) continue;
+      const m = /만점\s*\(\s*([\d.]+)\s*\)/.exec(sh.text(2, c));
+      areas.push({ c, name, max: m ? Xlsx.normNum(m[1]) : '' });
+    }
+    let start = 2;
+    for (let r = 2; r <= 6; r++) if (areas.some(a => clean(sh.at(r, a.c)) === '점수')) start = r + 1;
+    const entries = [];
+    for (let r = start; r <= sh.maxRow; r++) {
+      const cls = sh.text(r, 2), num = sh.text(r, 3);
+      if (!/^\d+$/.test(cls) || !/^\d+$/.test(num)) continue;
+      const scores = {}; areas.forEach(a => scores[a.c] = sh.text(r, a.c));
+      entries.push({ row: r, cls: +cls, num: +num, subject: sh.text(r, 1), name: sh.text(r, 4), scores });
+    }
+    const f = String(fileName);
+    const g = re => ((re.exec(f) || [])[1] || '');
+    return {
+      kind: 'perf', areas, entries, subject: entries[0]?.subject || '',
+      year: g(/(\d{4})\s*학년도/), sem: g(/(\d)\s*학기/), grade: g(/학기\s+(\d)\s/), room: g(/(\d+)\s*강의실/),
+    };
+  }
+
+  async function open(file) {
+    const book = await Xlsx.Book.open(await file.arrayBuffer());
+    const sh = book.sheets[0];
+    const kind = detect(sh);
+    if (!kind) throw new Error('나이스 파일 모양이 아닙니다. 첫 번째 시트에서 알아볼 수 있는 제목 줄을 찾지 못했습니다.');
+    const data = kind === 'examAll' ? examAll(sh) : kind === 'examClass' ? examClass(sh) : kind === 'perf' ? perf(sh, file.name) : { kind };
+    return { book, sheet: sh, kind, data };
+  }
+
+  return { detect, examAll, examClass, perf, open, normSubj, clean, KIND };
+})();
+//</NAIS>
 </script>
 
 <script>
@@ -254,8 +584,8 @@ function blank() {
     version: 1, subject: '', year: '', semester: '1', gradeYear: '1', teacher: '',
     type: 'g5a5', totalDigits: 1, nextId: 5,
     components: [
-      { id: 'c1', name: '지필 1차', kind: '지필', max: '100', weight: '30' },
-      { id: 'c2', name: '지필 2차', kind: '지필', max: '100', weight: '30' },
+      { id: 'c1', name: '중간고사', kind: '지필', max: '100', weight: '30' },
+      { id: 'c2', name: '기말고사', kind: '지필', max: '100', weight: '30' },
       { id: 'c3', name: '수행 1', kind: '수행', max: '100', weight: '20' },
       { id: 'c4', name: '수행 2', kind: '수행', max: '100', weight: '20' },
     ],
@@ -290,10 +620,20 @@ async function readText(file) {
 }
 const fileTag = () => [P.gradeYear && P.gradeYear + '학년', P.subject].filter(Boolean).join('_') || '과목';
 
-const TABS = [['setup', '① 기초 설정'], ['roster', '② 명단'], ['scores', '③ 점수 입력'], ['result', '④ 결과'], ['pseudo', '⑤ 가명 처리'], ['file', '⑥ 저장·불러오기']];
+const TABS = [['setup', '① 기초 설정'], ['import', '② 나이스 파일 불러오기'], ['roster', '③ 명단'], ['scores', '④ 점수 입력'], ['result', '⑤ 결과'], ['export', '⑥ 나이스 업로드 파일'], ['pseudo', '⑦ 가명 처리'], ['file', '⑧ 저장·불러오기']];
+const pad2 = n => String(n).padStart(2, '0');
+const numOf = s => s.num || (/^\d{5}$/.test(s.sid) ? String(+s.sid.slice(3)) : '');
+const findStu = (cls, num) => P.students.find(s => String(+s.cls) === String(+cls) && String(+numOf(s)) === String(+num));
+const clsNum = s => `${s.cls || '?'}/${numOf(s) || '?'}`;
+function downloadBlob(name, blob) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob); a.download = name; document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+}
 let tab = 'setup';
 function go(t) {
   tab = t;
+  $('#main').oninput = $('#main').onchange = $('#main').onclick = null;
   $('#nav').innerHTML = TABS.map(([k, n]) => `<button class="${k === tab ? 'on' : ''}" data-tab="${k}">${n}</button>`).join('');
   VIEW[tab]();
 }
@@ -396,19 +736,41 @@ VIEW.roster = () => {
 // ③ 점수 입력
 VIEW.scores = () => {
   $('#main').onclick = null;
-  if (!P.students.length) { $('#main').innerHTML = '<h2>점수 입력</h2><p class="help">먼저 ② 명단에서 학생을 넣으세요.</p>'; return; }
+  if (!P.students.length) { $('#main').innerHTML = '<h2>점수 입력</h2><p class="help">먼저 ② 나이스 파일을 불러오거나 ③ 명단에서 학생을 넣으세요.</p>'; return; }
+  const absents = [];
+  P.students.forEach(s => {
+    const vals = P.components.map(c => String(s.scores?.[c.id] ?? '').trim());
+    if (vals.some(v => Core.classify(v) === 'removed')) return;
+    P.components.forEach((c, k) => { if (Core.classify(vals[k]) === 'absent') absents.push({ s, c }); });
+  });
   $('#main').innerHTML = `
     <h2>점수 입력</h2>
-    <p class="help">칸에 직접 넣거나, 엑셀에서 점수 칸들을 복사한 뒤 시작할 칸을 누르고 붙여 넣으세요(Ctrl+V). 여러 줄·여러 열이 한꺼번에 들어갑니다. 빨간 칸은 숫자가 아니거나 만점을 넘은 점수입니다.</p>
-    <div class="scroll"><table id="grid"><thead><tr><th>학번</th><th>이름</th><th>반</th>
+    <p class="help">칸에 직접 넣거나, 엑셀에서 점수 칸들을 복사한 뒤 시작할 칸을 누르고 붙여 넣으세요(Ctrl+V). 여러 줄·여러 열이 한꺼번에 들어갑니다. 빨간 칸은 알아볼 수 없는 값이거나 만점을 넘은 점수, 노란 칸은 결시·전출 같은 표시입니다.</p>
+    ${absents.length ? `<div class="box warn"><b>결시자 인정점 ${absents.length}칸</b> — 아래 "결시자 인정점"에서 담당자가 정한 점수를 넣어야 결과가 확정됩니다.</div>` : ''}
+    <div class="scroll"><table id="grid"><thead><tr><th>학번</th><th>반/번호</th><th>이름</th>
     ${P.components.map(c => `<th>${esc(c.name)}<br><small>만점 ${esc(c.max)}</small></th>`).join('')}</tr></thead><tbody>
-    ${P.students.map((s, r) => `<tr><td>${esc(s.sid)}</td><td>${esc(s.name)}</td><td>${esc(s.cls)}</td>
+    ${P.students.map((s, r) => `<tr><td>${esc(s.sid)}</td><td>${esc(clsNum(s))}</td><td>${esc(s.name)}</td>
       ${P.components.map((c, k) => `<td><input type="text" data-r="${r}" data-k="${k}" value="${esc(s.scores?.[c.id] ?? '')}"></td>`).join('')}</tr>`).join('')}
-    </tbody></table></div>`;
+    </tbody></table></div>
+    ${absents.length ? `<h3>결시자 인정점</h3>
+    <p class="help">인정점은 학교 담당자가 정한 값을 넣으세요. 비워 두면 그 학생과 전체 등급이 "미확정"으로 남습니다.</p>
+    <table id="recog"><thead><tr><th>학번</th><th>반/번호</th><th>평가</th><th>결시 표시</th><th>인정점</th></tr></thead><tbody>
+    ${absents.map(({ s, c }) => `<tr><td>${esc(s.sid)}</td><td>${esc(clsNum(s))}</td><td>${esc(c.name)}</td><td>${esc(s.scores[c.id])}</td>
+      <td><input type="text" data-sid="${esc(s.sid)}" data-cid="${c.id}" value="${esc(s.recog?.[c.id] ?? '')}" placeholder="점수"></td></tr>`).join('')}
+    </tbody></table>` : ''}`;
   const check = inp => {
-    const c = P.components[+inp.dataset.k], v = inp.value.trim();
+    const c = P.components[+inp.dataset.k], v = inp.value.trim(), kind = Core.classify(v);
     const f = Core.parse(v), m = Core.parse(c.max);
-    inp.classList.toggle('bad', v !== '' && (!f || (m && Core.cmp(f, m) > 0)));
+    inp.classList.toggle('bad', kind === 'invalid' || (kind === 'score' && m && Core.cmp(f, m) > 0));
+    inp.classList.toggle('st', kind === 'absent' || kind === 'removed');
+  };
+  if ($('#recog')) $('#recog').oninput = e => {
+    const t = e.target; if (!t.dataset.sid) return;
+    const s = P.students.find(x => x.sid === t.dataset.sid), c = P.components.find(x => x.id === t.dataset.cid);
+    (s.recog ||= {})[c.id] = t.value.trim();
+    const f = Core.parse(t.value.trim()), m = Core.parse(c.max);
+    t.classList.toggle('bad', t.value.trim() !== '' && (!f || (m && Core.cmp(f, m) > 0)));
+    save();
   };
   const set = (r, k, v) => {
     const s = P.students[r], c = P.components[k];
@@ -446,10 +808,10 @@ VIEW.result = () => {
   const dg = P.totalDigits;
   const keyTxt = r => r.key ? (dg == null ? Core.fmt(r.total, 4) : Core.fmt(r.key, dg)) : '';
   const rows = [...R.rows];
-  if (sortBy === 'rank') rows.sort((a, b) => (a.rank ?? 1e9) - (b.rank ?? 1e9));
-  const head = ['학번', '이름', '반', ...R.comps.map(c => c.name + ' 환산'), '합계', '석차 기준 점수', '원점수', '석차', '동석차 수', ...(R.type.grade ? ['등급'] : []), ...(R.type.ach ? ['성취도'] : [])];
-  const line = r => [r.s.sid, r.s.name, r.s.cls, ...R.comps.map(c => r.conv[c.id] ? Core.fmt(r.conv[c.id], 2) : ''),
-    r.total ? Core.fmt(r.total, 2) : '', keyTxt(r), r.rawInt ?? '', r.rank ?? '', r.ties ?? '', ...(R.type.grade ? [r.grade ?? ''] : []), ...(R.type.ach ? [r.ach ?? ''] : [])];
+  if (sortBy === 'rank') rows.sort((a, b) => (a.excluded ? 2e9 : a.rank ?? 1e9) - (b.excluded ? 2e9 : b.rank ?? 1e9));
+  const head = ['학번', '반/번호', '이름', ...R.comps.map(c => c.name + ' 환산'), '합계', '석차 기준 점수', '원점수', '석차', '동석차 수', ...(R.type.grade ? ['등급'] : []), ...(R.type.ach ? ['성취도'] : [])];
+  const line = r => [r.s.sid, clsNum(r.s), r.s.name, ...R.comps.map(c => r.conv[c.id] ? Core.fmt(r.conv[c.id], 2) : ''),
+    r.total ? Core.fmt(r.total, 2) : '', keyTxt(r), r.rawInt ?? '', r.excluded ? `제외(${r.excluded})` : r.rank ?? '', r.ties ?? '', ...(R.type.grade ? [r.grade ?? ''] : []), ...(R.type.ach ? [r.ach ?? ''] : [])];
   const st = R.stats;
   const dist = (obj, keys, unit) => keys.map(k => `<div><b>${obj[k] || 0}</b>${k}${unit} (${st.n ? ((obj[k] || 0) / st.n * 100).toFixed(1) : 0}%)</div>`).join('');
   $('#main').innerHTML = `
@@ -458,7 +820,7 @@ VIEW.result = () => {
       ? `<div class="box ok"><b>검사 통과.</b> 반영 비율, 만점, 학번 중복, 미입력을 모두 확인했습니다. (${st.n}명)</div>`
       : `<div class="box err"><b>검사에서 걸린 항목 ${R.errors.length}개.</b> 모두 해결해야 결과 파일을 내보낼 수 있습니다. 아래 표는 임시 결과입니다.<br>${R.errors.slice(0, 30).map(esc).join('<br>')}${R.errors.length > 30 ? `<br>… 외 ${R.errors.length - 30}개` : ''}</div>`}
     ${st ? `<h3>통계 (원점수 기준, 합계가 나온 ${st.n}명)</h3>
-      <div class="stats"><div><b>${st.n}</b>인원</div><div><b>${st.mean}</b>평균</div><div><b>${st.sd}</b>표준편차</div><div><b>${st.max}</b>최고</div><div><b>${st.min}</b>최저</div></div>
+      <div class="stats"><div><b>${st.n}</b>인원</div><div><b>${st.mean}</b>평균</div><div><b>${st.sd}</b>표준편차</div><div><b>${st.max}</b>최고</div><div><b>${st.min}</b>최저</div>${R.excluded ? `<div><b>${R.excluded}</b>제외(전출 등)</div>` : ''}</div>
       ${R.type.grade ? `<h3>등급 분포</h3><div class="stats">${dist(st.grades, [1, 2, 3, 4, 5], '등급')}</div>` : ''}
       ${R.type.ach ? `<h3>성취도 분포</h3><div class="stats">${dist(st.achs, R.type.ach.map(a => a[1]), '')}</div>` : ''}` : ''}
     <div class="row" style="margin-top:16px">
@@ -474,7 +836,218 @@ VIEW.result = () => {
   };
 };
 
-// ⑤ 가명 처리
+// ② 나이스 파일 불러오기
+let imports = [];
+VIEW.import = () => {
+  $('#main').oninput = $('#main').onchange = null;
+  $('#main').innerHTML = `
+    <h2>나이스 파일 불러오기</h2>
+    <p class="help">나이스에서 내려받은 엑셀 파일을 손대지 말고 그대로 고르세요. 여러 개를 한꺼번에 골라도 됩니다.<br>
+    지금 불러올 수 있는 파일: <b>정기고사 전체 학급 일람표</b>, <b>정기고사 학급 일람표</b>, <b>수행평가 파일일괄등록</b>(강의실마다 하나씩).<br>
+    파일마다 검사 결과가 나오고, "반영"을 눌러야 점수에 들어갑니다. 일람표는 파일 아래쪽의 반별 응시생수·총점과 읽은 점수를 맞춰 보는 검산을 합니다.</p>
+    <div class="row"><input type="file" id="impFiles" accept=".xlsx" multiple></div>
+    <div id="impList"></div>`;
+  $('#impFiles').onchange = async e => {
+    for (const f of e.target.files) {
+      try { imports.unshift({ name: f.name, ...(await Nais.open(f)) }); }
+      catch (err) { imports.unshift({ name: f.name, err: err.message }); }
+    }
+    e.target.value = ''; renderImports();
+  };
+  $('#main').onclick = e => {
+    const t = e.target, it = imports[+t.dataset.i];
+    if (!it) return;
+    if (t.dataset.act === 'apply' && it.plan && !it.plan.errors.length) applyImport(it);
+    if (t.dataset.act === 'remove') imports.splice(+t.dataset.i, 1);
+    if (t.dataset.act === 'addAreas') {
+      // 처음 기본값으로 들어 있는 "수행 1", "수행 2"는 점수가 없으면 치운다
+      P.components = P.components.filter(c => !(c.kind === '수행' && /^수행 \d+$/.test(c.name) && !P.students.some(s => String(s.scores?.[c.id] ?? '') !== '')));
+      for (const a of it.data.areas) if (!P.components.some(c => c.name.trim() === a.name.trim()))
+        P.components.push({ id: 'c' + P.nextId++, name: a.name.trim(), kind: '수행', max: a.max || '100', weight: '' });
+      save();
+    }
+    renderImports();
+  };
+  $('#main').onchange = e => {
+    const t = e.target;
+    if (t.dataset.act === 'target') { imports[+t.dataset.i].target = t.value; renderImports(); }
+  };
+  renderImports();
+};
+
+function planImport(it) {
+  const d = it.data || {}, errors = [], warns = [], updates = [];
+  if (it.err) return { errors: [it.err], warns, updates };
+  const checkSubject = fs => { if (fs && P.subject && Nais.normSubj(fs) !== Nais.normSubj(P.subject)) errors.push(`파일의 과목(${fs})이 기초 설정의 과목(${P.subject})과 다릅니다.`); };
+  const checkGrade = g => { if (g && P.students.length && g !== P.gradeYear) errors.push(`파일의 학년(${g}학년)이 기초 설정의 학년(${P.gradeYear}학년)과 다릅니다.`); };
+  const seen = new Set();
+  if (it.kind === 'examAll' || it.kind === 'examClass') {
+    checkSubject(d.subject); checkGrade(d.grade);
+    if (it.target == null) {
+      const key = Nais.clean(d.exam).replace(/고사$/, '');
+      it.target = (key && P.components.find(c => c.kind === '지필' && Nais.clean(c.name).includes(key)))?.id || '';
+    }
+    const comp = P.components.find(c => c.id === it.target);
+    const maxF = comp && Core.parse(comp.max);
+    if (!comp) errors.push('넣을 평가를 고르세요.');
+    else if (d.max && maxF && Core.cmp(Core.parse(d.max), maxF) !== 0) errors.push(`파일의 만점(${d.max})과 [${comp.name}]의 만점(${comp.max})이 다릅니다.`);
+    it.verify = d.classes.map(cls => {
+      const list = d.entries.filter(x => x.cls === cls && Core.classify(x.value) === 'score');
+      let sum = Core.F(0n); list.forEach(x => { sum = Core.add(sum, Core.parse(x.value)); });
+      const cnt = d.check.count[cls], tot = d.check.total[cls], totF = tot && Core.parse(tot);
+      if (cnt == null || !totF) warns.push(`${cls}반: 파일에서 응시생수·총점을 찾지 못해 검산하지 못했습니다.`);
+      if (cnt != null && cnt !== list.length) errors.push(`${cls}반 검산 불일치: 파일의 응시생수 ${cnt}명, 읽은 점수 ${list.length}개.`);
+      if (totF && Core.cmp(totF, sum) !== 0) errors.push(`${cls}반 검산 불일치: 파일의 총점 ${tot}, 읽은 점수 합계 ${Core.fmt(sum, 1)}.`);
+      return { cls, n: list.length, ok: cnt === list.length && totF && Core.cmp(totF, sum) === 0 };
+    });
+    for (const x of d.entries) {
+      const key = `${x.cls}/${x.num}`, k = Core.classify(x.value);
+      if (seen.has(key)) errors.push(`${key}이(가) 두 번 들어 있습니다.`); seen.add(key);
+      if (k === 'invalid') errors.push(`${key}: "${x.value}"은(는) 점수나 결시 표시가 아닙니다.`);
+      if (k === 'score' && maxF && Core.cmp(Core.parse(x.value), maxF) > 0) errors.push(`${key}: ${x.value}점이 만점을 넘습니다.`);
+      const s = findStu(x.cls, x.num);
+      updates.push({ cls: x.cls, num: x.num, pid: x.pid || '', cid: it.target, value: x.value, s, before: s ? String(s.scores?.[it.target] ?? '') : '' });
+    }
+  } else if (it.kind === 'perf') {
+    checkSubject(d.subject); checkGrade(d.grade);
+    const map = {}; it.missingAreas = false;
+    for (const a of d.areas) {
+      const comp = P.components.find(c => c.name.trim() === a.name.trim());
+      if (!comp) { errors.push(`평가 계획에 "${a.name}" 영역이 없습니다.`); it.missingAreas = true; continue; }
+      if (a.max && Core.parse(comp.max) && Core.cmp(Core.parse(a.max), Core.parse(comp.max)) !== 0) errors.push(`"${a.name}"의 만점이 파일(${a.max})과 평가 계획(${comp.max})에서 다릅니다.`);
+      map[a.c] = comp;
+    }
+    let blank = 0;
+    for (const x of d.entries) {
+      const key = `${x.cls}/${x.num}`;
+      if (seen.has(key)) errors.push(`${key}이(가) 두 번 들어 있습니다.`); seen.add(key);
+      const s = findStu(x.cls, x.num);
+      for (const a of d.areas) {
+        const comp = map[a.c], v = x.scores[a.c]; if (!comp) continue;
+        if (v === '') { blank++; continue; }
+        const k = Core.classify(v);
+        if (k === 'invalid') errors.push(`${key} [${a.name}]: "${v}"은(는) 점수나 결시 표시가 아닙니다.`);
+        if (k === 'score' && Core.cmp(Core.parse(v), Core.parse(comp.max)) > 0) errors.push(`${key} [${a.name}]: ${v}점이 만점(${comp.max})을 넘습니다.`);
+        const before = s ? String(s.scores?.[comp.id] ?? '') : '';
+        if (s && s.src?.[comp.id] && s.src[comp.id] !== it.name && before !== '' && before !== v)
+          errors.push(`${key} [${a.name}]: 다른 파일(${s.src[comp.id]})에서 넣은 ${before}점과 이 파일의 ${v}점이 다릅니다.`);
+        updates.push({ cls: x.cls, num: x.num, pid: '', cid: comp.id, value: v, s, before });
+      }
+    }
+    if (blank) warns.push(`빈 점수 칸 ${blank}개는 건너뜁니다.`);
+  } else {
+    return { errors: [], warns: [], updates, unsupported: true };
+  }
+  return {
+    errors, warns, updates,
+    students: new Set(updates.map(u => `${u.cls}/${u.num}`)).size,
+    newCount: new Set(updates.filter(u => !u.s).map(u => `${u.cls}/${u.num}`)).size,
+    changed: updates.filter(u => u.before !== '' && u.before !== u.value).length,
+  };
+}
+
+function applyImport(it) {
+  const d = it.data;
+  if (!P.subject && d.subject) P.subject = d.subject.replace(/^[^:]*:/, '').replace(/\(\s*\d+\s*\)\s*$/, '').trim();
+  if (!P.students.length) { if (d.year) P.year = d.year; if (d.sem) P.semester = d.sem; if (d.grade) P.gradeYear = d.grade; }
+  for (const u of it.plan.updates) {
+    let s = findStu(u.cls, u.num);
+    if (!s) { s = { sid: P.gradeYear + pad2(u.cls) + pad2(u.num), name: '', cls: String(u.cls), num: String(u.num), pid: '', code: '', scores: {}, src: {} }; P.students.push(s); }
+    if (!s.num) s.num = String(u.num);
+    if (u.pid) s.pid = u.pid;
+    (s.scores ||= {})[u.cid] = u.value; (s.src ||= {})[u.cid] = it.name;
+  }
+  P.students.sort((a, b) => a.sid.localeCompare(b.sid, 'ko', { numeric: true }));
+  it.applied = it.plan.updates.length; save();
+}
+
+function renderImports() {
+  const box = $('#impList'); if (!box) return;
+  box.innerHTML = imports.map((it, i) => {
+    const d = it.data || {};
+    const meta = [it.kind && Nais.KIND[it.kind], d.year && d.year + '학년도', d.sem && d.sem + '학기', d.grade && d.grade + '학년', d.exam, d.subject, d.max && '만점 ' + d.max, d.room && d.room + '강의실'].filter(Boolean).map(esc).join(' · ');
+    const head = `<h3>${esc(it.name)}</h3><div class="muted">${meta}</div>`;
+    const rm = `<button class="b" data-act="remove" data-i="${i}">목록에서 지우기</button>`;
+    if (it.applied) return `<div class="card">${head}<div class="box ok">반영했습니다. (${it.applied}칸)</div>${rm}</div>`;
+    const pl = it.plan = planImport(it);
+    if (pl.unsupported) return `<div class="card">${head}<div class="box warn">이 파일은 이후 단계(문항 분석·세특)에서 씁니다. 지금은 점수로 불러오지 않습니다.</div>${rm}</div>`;
+    const sel = (it.kind === 'examAll' || it.kind === 'examClass')
+      ? `<div class="row"><label>넣을 평가 <select data-act="target" data-i="${i}"><option value="">고르세요</option>${P.components.map(c => `<option value="${c.id}" ${c.id === it.target ? 'selected' : ''}>${esc(c.name)} (${c.kind}, 만점 ${esc(c.max)})</option>`).join('')}</select></label></div>` : '';
+    const ver = it.verify ? `<div>반별 검산: ${it.verify.map(v => `${v.cls}반 ${v.n}명 ${v.ok ? '<span style="color:var(--ok)">✔</span>' : '<span style="color:var(--bad)">✘</span>'}`).join(' · ')}</div>` : '';
+    const add = it.missingAreas ? `<div class="row"><button class="b" data-act="addAreas" data-i="${i}">평가 계획에 이 파일의 영역 추가</button><span class="muted">추가한 뒤 ① 기초 설정에서 반영 비율을 넣으세요.</span></div>` : '';
+    return `<div class="card">${head}${sel}${ver}
+      ${pl.errors.length ? `<div class="box err"><b>반영할 수 없습니다. 걸린 항목 ${pl.errors.length}개</b><br>${pl.errors.slice(0, 20).map(esc).join('<br>')}${pl.errors.length > 20 ? `<br>… 외 ${pl.errors.length - 20}개` : ''}</div>${add}`
+        : `<div class="box ok"><b>검사 통과.</b> 학생 ${pl.students}명 (새로 추가 ${pl.newCount}명), 점수 ${pl.updates.length}칸${pl.changed ? `, <span style="color:var(--bad)">이미 있던 점수와 달라지는 칸 ${pl.changed}개</span>` : ''}</div>`}
+      ${pl.warns.length ? `<div class="box warn">${pl.warns.slice(0, 10).map(esc).join('<br>')}</div>` : ''}
+      <div class="row"><button class="b p" data-act="apply" data-i="${i}" ${pl.errors.length ? 'disabled' : ''}>반영</button>${rm}</div></div>`;
+  }).join('');
+}
+
+// ⑥ 나이스 업로드 파일
+VIEW.export = () => {
+  $('#main').oninput = $('#main').onchange = $('#main').onclick = null;
+  $('#main').innerHTML = `
+    <h2>나이스 업로드 파일 만들기</h2>
+    <h3>수행평가 점수</h3>
+    <p class="help">나이스 "수행평가 파일일괄등록"에서 내려받은 양식을 고르세요(강의실마다 하나씩, 여러 개 가능).<br>
+    이 프로그램의 점수를 양식에 채운 새 파일을 만들고, 만든 파일을 다시 읽어 <b>채운 칸은 점수와 같은지, 나머지 칸은 원래 양식과 같은지</b> 한 칸씩 대조한 뒤 내려받습니다. 하나라도 어긋나면 파일을 만들지 않습니다.</p>
+    <div class="row"><input type="file" id="expPerf" accept=".xlsx" multiple></div>
+    <div id="expOut"></div>
+    <h3>세특</h3>
+    <p class="help">세특 자동 작성 단계에서 추가됩니다.</p>`;
+  $('#expPerf').onchange = async e => {
+    const out = [];
+    for (const f of e.target.files) out.push(await makePerfUpload(f));
+    e.target.value = ''; $('#expOut').innerHTML = out.join('');
+  };
+};
+
+async function makePerfUpload(file) {
+  const card = body => `<div class="card"><h3>${esc(file.name)}</h3>${body}</div>`;
+  try {
+    const o = await Nais.open(file);
+    if (o.kind !== 'perf') throw new Error('수행평가 파일일괄등록 양식이 아닙니다.');
+    const d = o.data, errors = [], warns = [], expect = [], map = {};
+    if (d.subject && P.subject && Nais.normSubj(d.subject) !== Nais.normSubj(P.subject)) errors.push(`양식의 과목(${d.subject})이 기초 설정의 과목(${P.subject})과 다릅니다.`);
+    for (const a of d.areas) {
+      const comp = P.components.find(c => c.name.trim() === a.name.trim());
+      if (!comp) { errors.push(`평가 계획에 "${a.name}" 영역이 없습니다.`); continue; }
+      if (a.max && Core.cmp(Core.parse(a.max), Core.parse(comp.max)) !== 0) errors.push(`"${a.name}"의 만점이 양식(${a.max})과 평가 계획(${comp.max})에서 다릅니다.`);
+      map[a.c] = comp;
+    }
+    for (const x of d.entries) {
+      const s = findStu(x.cls, x.num), key = `${x.cls}/${x.num}`;
+      if (!s) { errors.push(`${key}: 이 프로그램 명단에 없는 학생입니다.`); continue; }
+      const removed = P.components.map(c => String(s.scores?.[c.id] ?? '').trim()).find(v => Core.classify(v) === 'removed');
+      if (removed) warns.push(`${key}: ${removed} 학생이라 점수 칸을 비워 둡니다.`);
+      for (const a of d.areas) {
+        const comp = map[a.c]; if (!comp) continue;
+        const ref = Xlsx.colName(a.c) + x.row, v = String(s.scores?.[comp.id] ?? '').trim();
+        if (removed) expect.push({ ref, value: '' });
+        else if (Core.classify(v) === 'score') expect.push({ ref, value: v });
+        else errors.push(`${key} [${comp.name}]: ${v === '' ? '점수가 없습니다' : `"${v}"은(는) 숫자가 아니어서 올릴 수 없습니다`}.`);
+      }
+    }
+    if (errors.length) return card(`<div class="box err"><b>파일을 만들지 않았습니다. 걸린 항목 ${errors.length}개</b><br>${errors.slice(0, 20).map(esc).join('<br>')}${errors.length > 20 ? `<br>… 외 ${errors.length - 20}개` : ''}</div>`);
+    for (const e of expect) o.sheet.set(e.ref, e.value, 'n');
+    const blob = o.book.toBlob();
+    const back = (await Xlsx.Book.open(await blob.arrayBuffer())).sheets[0];
+    const orig = (await Xlsx.Book.open(await file.arrayBuffer())).sheets[0];
+    const filled = new Set(expect.map(e => e.ref));
+    let bad = 0, other = 0;
+    for (const e of expect) if (back.val(e.ref) !== (e.value === '' ? '' : Xlsx.normNum(e.value))) bad++;
+    for (const r of new Set([...orig.cells.keys(), ...back.cells.keys()])) if (!filled.has(r) && orig.val(r) !== back.val(r)) other++;
+    if (bad || other) return card(`<div class="box err">만든 파일을 다시 읽어 대조했더니 맞지 않는 칸이 있어 내려받지 않았습니다. (채운 칸 ${bad}개, 나머지 칸 ${other}개)</div>`);
+    const name = file.name.replace(/\.xlsx$/i, '') + '_업로드용.xlsx';
+    window.lastUpload = { name, blob };
+    downloadBlob(name, blob);
+    return card(`<div class="box ok"><b>${esc(name)}</b>을(를) 내려받았습니다.<br>학생 ${d.entries.length}명, 점수 ${expect.filter(e => e.value !== '').length}칸을 채웠고, 다시 읽어 대조한 결과 이상 없습니다.</div>${warns.length ? `<div class="box warn">${warns.map(esc).join('<br>')}</div>` : ''}`);
+  } catch (err) {
+    return card(`<div class="box err">${esc(err.message)}</div>`);
+  }
+}
+
+// ⑦ 가명 처리
 let pending = null;
 VIEW.pseudo = () => {
   $('#main').oninput = $('#main').onchange = null;
@@ -532,7 +1105,7 @@ VIEW.pseudo = () => {
     if (id === 'impApply' && pending) {
       for (const u of pending.updates) { const s = P.students.find(x => x.sid === u.sid); (s.scores ||= {})[pending.compId] = u.score; }
       const n = pending.updates.length; pending = null; save();
-      $('#impOut').innerHTML = `<div class="box ok"><b>${n}명의 점수를 반영했습니다.</b> ③ 점수 입력에서 확인할 수 있습니다.</div>`;
+      $('#impOut').innerHTML = `<div class="box ok"><b>${n}명의 점수를 반영했습니다.</b> ④ 점수 입력에서 확인할 수 있습니다.</div>`;
     }
   };
 };
