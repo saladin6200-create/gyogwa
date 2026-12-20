@@ -1301,10 +1301,17 @@ VIEW.setup = () => {
 };
 
 // ② 명단
+// 이름이 빈 학생(나이스 성적 파일로만 들어온 학생) 안내. 이름이 있어야 이름 대조·가림 검사가 된다.
+function noNameWarn(why) {
+  const n = P.students.filter(s => !String(s.name || "").trim()).length;
+  if (!n) return "";
+  return `<div class="box warn"><b>이름이 빈 학생이 ${n}명 있습니다.</b> 나이스 성적 파일에는 이름이 없어서 반/번호로만 들어옵니다. ${why} <b>③ 명단</b>에 명렬표(학번, 이름, 반)를 붙여 넣어 주세요. 학번이 같으면 이름만 채워집니다.</div>`;
+}
 VIEW.roster = () => {
   $('#main').oninput = $('#main').onchange = null;
   $('#main').innerHTML = `
     <h2>학생 명단 <span class="tag">${P.students.length}명</span></h2>
+    ${noNameWarn("이름이 있어야 손글씨 답안의 이름 대조와, Claude에게 넘기는 자료에 이름이 섞였는지 검사가 제대로 됩니다.")}
     <p class="help">엑셀에서 <b>학번, 이름, 반</b> 순서의 칸을 복사해 아래에 붙여 넣고 "명단에 추가"를 누르세요. 반은 비워도 됩니다. 이미 있는 학번은 이름과 반만 고칩니다.</p>
     <textarea id="rosterIn" placeholder="10101&#9;김하늘&#9;1&#10;10102&#9;이바다&#9;1"></textarea>
     <div class="row"><button class="b p" id="rosterAdd">명단에 추가</button><span id="rosterMsg"></span></div>
@@ -2051,6 +2058,7 @@ VIEW.perf = () => {
   const missing = main ? tg.filter(s => !main.rows.some(r => r.sid === s.sid)) : [];
   $('#main').innerHTML = `
     <h2>수행평가 출제·채점</h2>
+    ${noNameWarn("이름이 비어 있으면 답안에 적힌 이름과 명단을 대조할 수 없고, 넘기는 자료에 이름이 섞였는지도 검사하지 못합니다.")}
     <div class="row"><label>평가 <select id="pComp">${comps.map(c => `<option value="${c.id}" ${c.id === comp.id ? 'selected' : ''}>${esc(c.name)} (만점 ${esc(c.max)})</option>`).join('')}</select></label></div>
     <p class="help">순서: ① 평가 설정 → ② 작업 폴더에 Claude 작업 자료 만들기 → ③ Claude 앱에서 한마디 → ④ 결과 불러오기(자동 검사) → ⑤ 확인하고 확정. 점수는 확정해야 성적에 들어갑니다.</p>
 
@@ -2929,7 +2937,7 @@ VIEW.seteuk = () => {
   const evCount = tg.filter(s => seteukEvidence(s, cfg, S, []).length).length;
   const L = seteukUI.loaded;
   const fin = Object.keys(S.final).length;
-  $('#main').innerHTML = `<h2>과목 세특 <span class="tag">교사 확인용</span></h2>
+  $('#main').innerHTML = `<h2>과목 세특 <span class="tag">교사 확인용</span></h2>${noNameWarn("이름이 비어 있으면 근거 자료와 세특 초안에 이름이 섞였는지 검사하지 못합니다.")}
     <p class="help">세특 초안은 Claude 앱이 근거(수행평가 채점 기록, 제출물, 선생님 관찰 메모) 안에서만 씁니다. 이 화면은 근거를 이름·학번 없이 넘기고, 돌아온 초안을 검사(바이트, 기재 금지 표현, 학생 간 같은 문장, 근거 대조)한 뒤 확정해 나이스 세특 양식에 채웁니다.</p>
     <div class="card"><h3>① 설정</h3>
       <div class="row"><label>바이트 제한 <input type="text" data-sc="limit" value="${esc(cfg.limit)}" style="width:70px"></label><span class="muted">한글 약 ${Math.floor(lim / 3)}자</span>
