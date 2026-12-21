@@ -1409,7 +1409,7 @@ const Roster = (() => {
     const list = [], bad = [];
     for (let r = hr + 1; r < rows.length; r++) {
       const g = k => m[k] == null ? '' : String(rows[r][m[k]] ?? '').trim();
-      const name = g('name'), sidRaw = nz(g('sid')), cn = nz(g('clsnum'));
+      const rawName = g('name'), mk = /^(.*?)\s*[(（]([^)）]*)[)）]\s*$/.exec(rawName), name = mk ? mk[1].trim() : rawName, mark = mk ? mk[2].trim() : '', sidRaw = nz(g('sid')), cn = nz(g('clsnum'));
       let grade = nz(g('grade')).replace(/학년$/, ''), cls = nz(g('cls')).replace(/반$/, ''), num = nz(g('num')).replace(/번$/, '');
       if (!name && !sidRaw && !cn && !/^\d+$/.test(num)) continue; // 빈 줄·합계 줄
       if (/^\d+\/\d+$/.test(cn)) [cls, num] = cn.split('/');
@@ -1418,9 +1418,10 @@ const Roster = (() => {
       grade ||= tg || fallbackGrade;
       if (!/^\d+$/.test(cls) || !/^\d+$/.test(num)) { if (name || cn || sidRaw) bad.push(`${r + 1}행: 반·번호를 알 수 없음 (${[name, cn || sidRaw].filter(Boolean).join(' ')})`); continue; }
       const st = g('status');
-      list.push({ grade: String(+grade || ''), cls: String(+cls), num: String(+num), name, pid: nz(g('pid')), sid: /^\d{5}$/.test(sidRaw) ? sidRaw : '', status: st && st !== '재학' ? st : '', row: r + 1 });
+      list.push({ grade: String(+grade || ''), cls: String(+cls), num: String(+num), name, mark, pid: nz(g('pid')), sid: /^\d{5}$/.test(sidRaw) ? sidRaw : '', status: st && st !== '재학' ? st : '', row: r + 1 });
     }
-    return { list, bad, header: Object.keys(m) };
+    let subject = ''; for (let r = 0; r < hr; r++) { const x = /(?:교과|과목)\s*:\s*(.+?)(?:\s+\d\s*학년|\s*\(|\s{2,}|$)/.exec(rows[r].join(' ').trim()); if (x) { subject = x[1].trim(); break; } }
+    return { list, bad, header: Object.keys(m), subject };
   }
   async function readFile(file, fallbackGrade) {
     const nm = file.name;
@@ -1431,8 +1432,8 @@ const Roster = (() => {
       let book; try { book = await Xlsx.Book.open(await file.arrayBuffer()); } catch (e) { throw new Error(`${nm}: ${e.message}`); }
       for (const sh of book.sheets) { const g = []; for (let r = 1; r <= sh.maxRow; r++) { const row = []; for (let c = 1; c <= sh.maxCol; c++) row.push(sh.text(r, c)); g.push(row); } grids.push(g); }
     }
-    const out = { list: [], bad: [] }; let found = false;
-    for (const g of grids) { const x = readGrid(g, fallbackGrade); if (!x) continue; found = true; out.list.push(...x.list); out.bad.push(...x.bad); }
+    const out = { list: [], bad: [], subjects: [] }; let found = false;
+    for (const g of grids) { const x = readGrid(g, fallbackGrade); if (!x) continue; found = true; out.list.push(...x.list); out.bad.push(...x.bad); if (x.subject) out.subjects.push(x.subject); }
     if (!found) throw new Error(`${nm}: 명렬표를 찾지 못했습니다. "성명" 칸과 반·번호(또는 학번, 반/번호) 칸이 있는 파일인지 확인하세요.`);
     return out;
   }
@@ -1464,8 +1465,8 @@ const Roster = (() => {
     return { rows, add, upd, errors, warns };
   }
   function apply(pl, grade) {
-    for (const { s, x } of pl.upd) { if (x.name) s.name = x.name; if (x.pid) s.pid = x.pid; s.cls = x.cls; s.num = x.num; s.status = x.status || ''; }
-    for (const x of pl.add) P.students.push({ sid: x.sid || (String(+(x.grade || grade)) + pad2(x.cls) + pad2(x.num)), name: x.name, cls: x.cls, num: x.num, pid: x.pid, status: x.status || '', code: '', scores: {}, src: {} });
+    for (const { s, x } of pl.upd) { if (x.name) s.name = x.name; if (x.pid) s.pid = x.pid; s.cls = x.cls; s.num = x.num; s.status = x.status || ''; s.mark = x.mark || ''; }
+    for (const x of pl.add) P.students.push({ sid: x.sid || (String(+(x.grade || grade)) + pad2(x.cls) + pad2(x.num)), name: x.name, cls: x.cls, num: x.num, pid: x.pid, status: x.status || '', mark: x.mark || '', code: '', scores: {}, src: {} });
     P.students.sort((a, b) => (+a.cls - +b.cls) || (+numOf(a) - +numOf(b)));
   }
   return { readGrid, readFile, plan, apply };
@@ -1484,8 +1485,8 @@ VIEW.roster = () => {
       ${rosterUI.msg}
       ${pl ? `<div class="box ${pl.errors.length ? 'err' : pl.warns.length ? 'warn' : 'ok'}"><b>${esc(rosterUI.files.join(', '))}</b>에서 학생 ${pl.rows.length}명을 읽었습니다. 새로 넣을 학생 ${pl.add.length}명, 이미 있는 학생 ${pl.upd.length}명.
         ${pl.errors.length ? `<br><b>고칠 것</b><br>${pl.errors.map(esc).join('<br>')}` : ''}${pl.warns.length ? `<br><b>확인할 것</b><br>${pl.warns.map(esc).join('<br>')}` : ''}</div>
-        <div class="scroll" style="max-height:260px"><table><thead><tr><th>반/번호</th><th>이름</th><th>개인번호</th><th>학적</th><th></th></tr></thead><tbody>
-        ${pl.rows.map(x => `<tr><td>${x.cls}/${x.num}</td><td>${esc(x.name) || '<span class="muted">(빈칸)</span>'}</td><td>${esc(x.pid)}</td><td>${esc(x.status)}</td><td>${pl.add.includes(x) ? '<span class="tag">새로</span>' : ''}</td></tr>`).join('')}</tbody></table></div>
+        <div class="scroll" style="max-height:260px"><table><thead><tr><th>반/번호</th><th>이름</th><th>개인번호</th><th>학적·비고</th><th></th></tr></thead><tbody>
+        ${pl.rows.map(x => `<tr><td>${x.cls}/${x.num}</td><td>${esc(x.name) || '<span class="muted">(빈칸)</span>'}</td><td>${esc(x.pid)}</td><td>${esc([x.status, x.mark].filter(Boolean).join(", "))}</td><td>${pl.add.includes(x) ? '<span class="tag">새로</span>' : ''}</td></tr>`).join('')}</tbody></table></div>
         <div class="row"><button class="b p" id="rosterApply" ${pl.errors.length ? 'disabled' : ''}>이대로 명단에 넣기</button><button class="b" id="rosterCancel">취소</button></div>` : ''}
     </div>
     <details class="card"><summary style="cursor:pointer;font-weight:700">또는 엑셀에서 복사해 붙여 넣기</summary>
@@ -1493,19 +1494,26 @@ VIEW.roster = () => {
       <textarea id="rosterIn" placeholder="10101&#9;김하늘&#9;1&#10;10102&#9;이바다&#9;1"></textarea>
       <div class="row"><button class="b" id="rosterAdd">명단에 추가</button><span id="rosterMsg"></span></div>
     </details>
-    <div class="scroll"><table><thead><tr><th>순번</th><th>학번</th><th>반/번호</th><th>이름</th><th>개인번호</th><th>학적</th><th></th></tr></thead><tbody>
-    ${P.students.map((s, i) => `<tr><td>${i + 1}</td><td>${esc(s.sid)}</td><td>${esc(clsNum(s))}</td><td>${esc(s.name)}</td><td>${esc(s.pid || '')}</td><td>${s.status ? `<span class="tag">${esc(s.status)}</span>` : ''}</td><td><button class="b d" data-del="${i}">삭제</button></td></tr>`).join('') || '<tr><td colspan="7">명단이 없습니다. 위에서 나이스 명렬표를 올리세요.</td></tr>'}
+    <div class="scroll"><table><thead><tr><th>순번</th><th>학번</th><th>반/번호</th><th>이름</th><th>개인번호</th><th>학적·비고</th><th></th></tr></thead><tbody>
+    ${P.students.map((s, i) => `<tr><td>${i + 1}</td><td>${esc(s.sid)}</td><td>${esc(clsNum(s))}</td><td>${esc(s.name)}</td><td>${esc(s.pid || '')}</td><td>${s.status ? `<span class="tag">${esc(s.status)}</span>` : ''}${s.mark ? ` <span class="muted">${esc(s.mark)}</span>` : ''}</td><td><button class="b d" data-del="${i}">삭제</button></td></tr>`).join('') || '<tr><td colspan="7">명단이 없습니다. 위에서 나이스 명렬표를 올리세요.</td></tr>'}
     </tbody></table></div>`;
   $('#main').onchange = async e => {
     if (e.target.id !== 'rosterFile' || !e.target.files.length) return;
-    const all = [], bad = [], errs = [], names = [];
+    const all = [], bad = [], errs = [], names = [], subs = [];
     for (const f of e.target.files) {
-      try { const r = await Roster.readFile(f, P.gradeYear); all.push(...r.list); bad.push(...r.bad.map(b => `${f.name} ${b}`)); names.push(f.name); }
+      try { const r = await Roster.readFile(f, P.gradeYear); all.push(...r.list); bad.push(...r.bad.map(b => `${f.name} ${b}`)); names.push(f.name); subs.push(...r.subjects.map(s => [f.name, s])); }
       catch (err) { errs.push(err.message); }
     }
     rosterUI.files = names;
     rosterUI.plan = all.length ? Roster.plan(all, P.students, P.gradeYear) : null;
-    if (rosterUI.plan) rosterUI.plan.warns.push(...bad);
+    if (rosterUI.plan) {
+      rosterUI.plan.warns.push(...bad);
+      const nzs = s => String(s || '').replace(/\s+/g, '');
+      const diff = subs.filter(([, s]) => !P.subject || !(nzs(s).includes(nzs(P.subject)) || nzs(P.subject).includes(nzs(s))));
+      if (diff.length) rosterUI.plan.warns.unshift(P.subject ? `파일의 과목이 지금 과목(${P.subject})과 다릅니다: ${diff.map(([n, s]) => `${n} → ${s}`).join(', ')}. 왼쪽 위 "지금 과목"이 맞는지 확인하세요.` : `지금 과목 이름이 비어 있습니다. 파일의 과목은 ${diff.map(([, s]) => s).join(', ')}입니다. ① 기초 설정에서 과목 이름을 적으세요.`);
+      const marks = rosterUI.plan.rows.filter(x => x.mark);
+      if (marks.length) rosterUI.plan.warns.push(`이름 뒤 괄호 표시를 떼고 이름만 넣었습니다(${[...new Set(marks.map(x => x.mark))].join(', ')} ${marks.length}명). 표시는 명단의 비고 칸에 남깁니다.`);
+    }
     rosterUI.msg = errs.length ? `<div class="box err">${errs.map(esc).join('<br>')}</div>` : (!all.length ? '<div class="box warn">읽은 학생이 없습니다.</div>' : '');
     VIEW.roster();
   };
