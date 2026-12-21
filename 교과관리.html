@@ -107,6 +107,35 @@
   .stats div:nth-child(5n+2) { background:#eef8ff; } .stats div:nth-child(5n+3) { background:#effaf4; } .stats div:nth-child(5n+4) { background:#fff6ea; } .stats div:nth-child(5n+5) { background:#fdf0f6; }
   .stats b { display:block; font-size:24px; color:var(--ink); letter-spacing:-.5px; margin-bottom:2px; }
   .bar { display:inline-block; height:10px; background:linear-gradient(90deg,#8b95ff,var(--main2)); border-radius:6px; vertical-align:middle; }
+  /* 단계 표시와 다음 버튼 */
+  .steps { display:flex; align-items:center; gap:6px; flex-wrap:wrap; margin:14px 0 6px; padding:8px; background:var(--soft); border-radius:16px; }
+  .steps button { display:flex; align-items:center; gap:8px; border:0; background:transparent; font:inherit; font-weight:600; color:var(--muted); padding:7px 12px; border-radius:11px; cursor:pointer; }
+  .steps button b { width:22px; height:22px; border-radius:50%; display:grid; place-items:center; background:#e3e6f3; color:#6b7390; font-size:12px; }
+  .steps button.on { background:#fff; color:var(--main-ink); box-shadow:0 2px 8px rgba(40,45,90,.08); }
+  .steps button.on b { background:linear-gradient(135deg,var(--main),var(--main2)); color:#fff; }
+  .steps button.done b { background:#d4f2e2; color:var(--ok); }
+  .steps .sep { color:#c3c8da; }
+  .stepnav { display:flex; align-items:center; justify-content:space-between; gap:12px; margin:22px 0 4px; padding-top:18px; border-top:1px dashed var(--line2); }
+  .stepnav .stepmsg { color:var(--bad); font-weight:600; flex:1; text-align:right; }
+  button.b.big { padding:12px 22px; font-size:15px; border-radius:14px; }
+  .copied { margin-top:8px; padding:9px 12px; border-radius:10px; background:#fff; border:1px dashed #9fd9b9; color:#14603d; }
+  /* 할 일 */
+  .nextbox { display:flex; align-items:center; gap:18px; padding:22px 24px; margin:8px 0 18px; border-radius:20px; background:linear-gradient(135deg,#eef0fe,#f4eefe); }
+  .nextbox > div { flex:1; display:flex; flex-direction:column; gap:3px; }
+  .nextbox small { font-weight:700; color:var(--main-ink); }
+  .nextbox b { font-size:19px; letter-spacing:-.3px; }
+  .nextbox span { color:var(--muted); }
+  .todo { display:flex; flex-direction:column; gap:6px; }
+  .todo button { display:flex; align-items:center; gap:14px; width:100%; text-align:left; font:inherit; padding:13px 16px; border:1px solid var(--line); border-radius:14px; background:#fff; cursor:pointer; transition:all .15s; }
+  .todo button:hover { border-color:#c6cae0; transform:translateX(3px); }
+  .todo button .emo { font-size:18px; }
+  .todo button span:not(.go) { flex:1; display:flex; flex-direction:column; }
+  .todo button small { color:var(--muted); font-size:12.5px; margin-top:2px; }
+  .todo button em { font-style:normal; font-size:11.5px; color:var(--muted); background:var(--soft); border-radius:6px; padding:1px 6px; margin-left:4px; }
+  .todo button.done { background:var(--soft); color:var(--muted); }
+  .todo button.cur { border-color:var(--main); box-shadow:0 0 0 3px rgba(88,101,242,.12); }
+  .todo .go { color:#b6bbd0; font-size:20px; }
+  nav button.more { color:var(--muted); }
   .subj { margin:0 4px 6px; padding:10px 12px 12px; border-radius:14px; background:var(--soft); border:1px solid var(--line); }
   .subj span { display:block; font-size:11.5px; font-weight:700; color:#a2a8bb; margin-bottom:5px; }
   .subj select { width:100%; font-weight:700; background:#fff; }
@@ -1280,13 +1309,125 @@ async function readText(file) {
 }
 const fileTag = () => [P.gradeYear && P.gradeYear + '학년', P.subject].filter(Boolean).join('_') || '과목';
 
-const TABS = [['setup', '① 기초 설정'], ['import', '② 나이스 파일 불러오기'], ['roster', '③ 명단'], ['scores', '④ 점수 입력'], ['result', '⑤ 결과'], ['analysis', '⑥ 분석'], ['prep', '⑦ 수업 준비·지필 출제'], ['perf', '⑧ 수행평가 출제·채점'], ['seteuk', '⑨ 세특'], ['export', '⑩ 나이스 업로드 파일'], ['pseudo', '⑪ 가명 처리'], ['file', '⑫ 저장·불러오기']];
-const TAB_ICON = { setup: '⚙️', import: '📥', roster: '👥', scores: '✏️', result: '🏆', analysis: '📊', prep: '📚', perf: '📝', seteuk: '✍️', export: '📤', pseudo: '🕶️', file: '💾' };
+const TABS = [['home', '할 일'], ['setup', '① 기초 설정'], ['import', '② 나이스 파일 불러오기'], ['roster', '③ 명단'], ['scores', '④ 점수 입력'], ['result', '⑤ 결과'], ['analysis', '⑥ 분석'], ['prep', '⑦ 수업 준비·지필 출제'], ['perf', '⑧ 수행평가 출제·채점'], ['seteuk', '⑨ 세특'], ['export', '⑩ 나이스 업로드 파일'], ['pseudo', '⑪ 가명 처리'], ['file', '⑫ 저장·불러오기']];
+const TAB_ICON = { home: '🏠', setup: '⚙️', import: '📥', roster: '👥', scores: '✏️', result: '🏆', analysis: '📊', prep: '📚', perf: '📝', seteuk: '✍️', export: '📤', pseudo: '🕶️', file: '💾' };
 // 화면을 다시 그릴 때마다 첫 제목 앞에 그 탭 아이콘을 붙인다
 new MutationObserver(() => {
   const h = document.querySelector('#main > h2');
   if (h && !h.querySelector('.pi') && TAB_ICON[tab]) h.insertAdjacentHTML('afterbegin', `<span class="pi emo">${TAB_ICON[tab]}</span>`);
 }).observe(document.getElementById('main'), { childList: true });
+
+// ───── 간단한 흐름: 할 일 목록, 단계별 화면, 짧은 메뉴 ─────
+const NAV_MAIN = [['home', '시작'], ['setup', '시작'], ['roster', '시작'], ['import', '시작'], ['prep', 'Claude와 함께'], ['perf', 'Claude와 함께'], ['seteuk', 'Claude와 함께'], ['result', '결과·내보내기'], ['export', '결과·내보내기']];
+const NAV_MORE = ['scores', 'analysis', 'pseudo', 'file'];
+let navMore = false;
+function renderNav() {
+  const name = k => k === 'home' ? '할 일' : (TABS.find(x => x[0] === k)?.[1] || k).replace(/^[①-⑳]\s*/, '');
+  const btn = k => `<button class="${k === tab ? 'on' : ''}" data-tab="${k}"><i class="emo">${TAB_ICON[k] || '•'}</i>${esc(name(k))}</button>`;
+  let last = '', h = '';
+  for (const [k, g] of NAV_MAIN) { if (g !== last) { h += `<div class="grp">${g}</div>`; last = g; } h += btn(k); }
+  const open = navMore || NAV_MORE.includes(tab);
+  h += `<button class="more" data-navmore="1"><i class="emo">⋯</i>더 보기 ${open ? '▴' : '▾'}</button>${open ? NAV_MORE.map(btn).join('') : ''}`;
+  $('#nav').innerHTML = h;
+}
+$('#nav').addEventListener('click', e => { if (e.target.closest('[data-navmore]')) { navMore = !navMore; renderNav(); } });
+
+// 단계 정보. 카드는 제목(h3)으로 찾는다.
+const STEP = {};
+const STEPS = {
+  perf: { key: () => 'perf:' + perfUI.cid, steps: [
+    { name: '평가 설정', cards: ['① 평가'], gate: () => { const c = P.components.find(x => x.id === perfUI.cid); if (!c) return ''; const ch = Perf.check(perfOf(c.id).cfg, c); return ch.errors.length ? '평가 설정을 먼저 고치세요: ' + ch.errors[0] : ''; } },
+    { name: '출제', cards: ['② 출제', '만든 파일'] },
+    { name: '채점', cards: ['③ 채점', '④ 결과', '만든 파일'] },
+    { name: '확인·확정', cards: ['⑤ 확인'], empty: 'Claude가 채점한 결과를 아직 불러오지 않았습니다. "← 이전"에서 채점 결과를 불러오세요.' }] },
+  prep: { key: () => 'prep:' + prepUI.mode + ':' + (prepUI.mode === 'exam' ? prepUI.cid : prepUI.uid), steps: [
+    { name: '설정', cards: ['① '] },
+    { name: '참고 자료·Claude에게 보내기', cards: ['② '] },
+    { name: '만든 것 보기·검사', cards: ['만든 파일', '③ '] }] },
+  seteuk: { key: () => 'seteuk', steps: [
+    { name: '설정·관찰 메모', cards: ['① ', '② '] },
+    { name: 'Claude에게 보내기', cards: ['③ '] },
+    { name: '초안 확인·확정', cards: ['④ ', '⑤ '] },
+    { name: '나이스 양식 채우기', cards: ['⑥ '] }] },
+};
+function applySteps() {
+  const cfg = STEPS[tab], main = $('#main'); if (!cfg) return;
+  const cards = [...main.children].filter(el => el.classList.contains('card'));
+  if (!cards.length) return;
+  const k = cfg.key(), n = cfg.steps.length; let cur = Math.min(STEP[k] ?? 0, n - 1);
+  const title = el => el.querySelector('h3, summary')?.textContent.trim() || '';
+  const inStep = (el, s) => s.cards.some(p => title(el).startsWith(p) || (p === '만든 파일' && title(el).includes('만든 파일')));
+  cards.forEach(el => el.classList.toggle('hide', !inStep(el, cfg.steps[cur])));
+  const shown = cards.filter(el => !el.classList.contains('hide'));
+  main.querySelector('.steps')?.remove(); main.querySelector('.stepnav')?.remove(); main.querySelector('.stepempty')?.remove();
+  const bar = document.createElement('div'); bar.className = 'steps';
+  bar.innerHTML = cfg.steps.map((s, i) => `<button class="${i === cur ? 'on' : i < cur ? 'done' : ''}" data-step="${i}"><b>${i + 1}</b>${esc(s.name)}</button>`).join('<span class="sep">›</span>');
+  cards[0].before(bar);
+  const nav = document.createElement('div'); nav.className = 'stepnav';
+  nav.innerHTML = `${cur > 0 ? `<button class="b" data-step="${cur - 1}">← 이전</button>` : '<span></span>'}<span class="stepmsg"></span>${cur < n - 1 ? `<button class="b p big" data-stepnext="${cur + 1}">다음: ${esc(cfg.steps[cur + 1].name)} →</button>` : `<button class="b p big" data-tab="home">할 일 목록으로 ✓</button>`}`;
+  (shown.length ? shown[shown.length - 1] : bar).after(nav);
+  if (!shown.length && cfg.steps[cur].empty) { const e = document.createElement('div'); e.className = 'box stepempty'; e.textContent = cfg.steps[cur].empty; bar.after(e); }
+}
+document.addEventListener('click', e => {
+  const b = e.target.closest('[data-step],[data-stepnext]'); if (!b || !STEPS[tab]) return;
+  const cfg = STEPS[tab], k = cfg.key();
+  if (b.dataset.stepnext != null) { const cur = +b.dataset.stepnext - 1, why = cfg.steps[cur].gate?.(); if (why) { b.parentElement.querySelector('.stepmsg').textContent = why; return; } STEP[k] = +b.dataset.stepnext; }
+  else STEP[k] = +b.dataset.step;
+  applySteps(); window.scrollTo({ top: 0, behavior: 'smooth' });
+});
+document.addEventListener('click', e => { const b = e.target.closest('.stepnav [data-tab]'); if (b) go(b.dataset.tab); });
+const OWN = n => n.nodeType === 1 && ['steps', 'stepnav', 'stepempty'].some(c => n.classList.contains(c));
+new MutationObserver(muts => { if (muts.every(m => [...m.addedNodes, ...m.removedNodes].every(OWN))) return; applySteps(); }).observe(document.getElementById('main'), { childList: true });
+
+// Claude 앱에 붙여 넣을 문장이 나오면 바로 복사해 둔다(버튼을 누른 직후라 브라우저가 허락함).
+new MutationObserver(muts => {
+  for (const m of muts) for (const nd of m.addedNodes) {
+    const s = nd.nodeType === 1 && (nd.matches?.('.sayText') ? nd : nd.querySelector?.('.sayText'));
+    if (!s || s.dataset.copied) continue; s.dataset.copied = '1';
+    navigator.clipboard?.writeText(s.textContent).then(() => {
+      const b = s.parentElement.querySelector('[data-copysay]'); if (b) b.textContent = '복사됨 ✓';
+      s.insertAdjacentHTML('afterend', '<div class="copied">📋 복사해 두었습니다. Claude 앱 입력칸에 <b>붙여 넣기(Ctrl+V)</b>만 하세요. Claude가 끝나면 여기로 돌아와 <b>✅ 버튼</b>을 누르세요.</div>');
+    }).catch(() => {});
+  }
+}).observe(document.getElementById('main'), { childList: true, subtree: true });
+
+// 할 일 목록
+function todoList() {
+  const T = [], removed = s => Object.values(s.scores || {}).some(v => Core.classify(String(v)) === 'removed');
+  const live = P.students.filter(s => !removed(s));
+  const wsum = P.components.reduce((a, c) => a + (Number(c.weight) || 0), 0);
+  T.push({ done: !!(P.subject && P.year), title: '과목 정하기', desc: P.subject ? subjLabel(P) : '학년도·학기·학년·과목 이름', go: () => go('setup') });
+  T.push({ done: P.components.length > 0 && Math.abs(wsum - 100) < 1e-9, title: '평가 계획', desc: `${P.components.map(c => c.name).join(', ')} · 반영 비율 합 ${Math.round(wsum * 100) / 100}`, go: () => go('setup') });
+  const noName = P.students.filter(s => !String(s.name || '').trim()).length;
+  T.push({ done: P.students.length > 0 && !noName, title: '학생 명단 (나이스 출석부 올리기)', desc: P.students.length ? `${P.students.length}명${noName ? `, 이름 빈 학생 ${noName}명` : ''}` : '나이스 과목별 출석부 파일을 올리세요', go: () => go('roster') });
+  for (const c of P.components) {
+    if (c.kind === '수행') {
+      const st = P.perf?.[c.id], conf = Object.keys(st?.confirmed || {}).length;
+      const tg = st ? perfTargets(st.cfg).length : live.length;
+      T.push({ done: !!st && Perf.check(st.cfg, c).errors.length === 0 && !!st.cfg.items, title: `${c.name}: 설정·출제`, desc: '평가 종류·만점·급간, 참고 자료로 문제 만들기', opt: true, go: () => { perfUI.cid = c.id; STEP['perf:' + c.id] = st ? 1 : 0; go('perf'); } });
+      T.push({ done: tg > 0 && conf >= tg, title: `${c.name}: 채점·확정`, desc: conf ? `${conf}/${tg}명 확정` : 'Claude가 채점 → 불러와 확인 → 확정', go: () => { perfUI.cid = c.id; STEP['perf:' + c.id] = conf ? 3 : 2; go('perf'); } });
+    } else {
+      const E = P.exam?.[c.id], has = live.filter(s => String(s.scores?.[c.id] ?? '') !== '').length;
+      T.push({ done: !!E?.plan, title: `${c.name}: 출제`, desc: E?.plan ? `문항정보 ${E.plan.length}문항 확정` : '참고 자료와 학교 시험지 양식으로 문제 만들기', opt: true, go: () => { prepUI.mode = 'exam'; prepUI.cid = c.id; go('prep'); } });
+      T.push({ done: live.length > 0 && has >= live.length, title: `${c.name}: 점수 (나이스 일람표 불러오기)`, desc: live.length ? `${has}/${live.length}명` : '명단을 먼저 넣으세요', go: () => go('import') });
+    }
+  }
+  const S = P.seteuk, fin = Object.keys(S?.final || {}).length;
+  T.push({ done: live.length > 0 && fin >= live.length, title: '세특 쓰기·확정', desc: fin ? `${fin}/${live.length}명 확정` : '수행평가 기록을 근거로 Claude가 초안 → 검사·확정', go: () => go('seteuk') });
+  T.push({ done: false, last: true, title: '나이스에 올릴 파일 만들기', desc: '수행평가 점수·세특을 나이스 양식에 채워 내려받기', go: () => go('export') });
+  return T;
+}
+let TODO = [];
+function viewHome() {
+  TODO = todoList();
+  const next = TODO.find(t => !t.done && !t.opt && !t.last) || TODO.find(t => !t.done && !t.last) || TODO[TODO.length - 1];
+  const doneN = TODO.filter(t => t.done).length;
+  $('#main').innerHTML = `<h2>할 일 <span class="tag">${esc(P.subject ? subjLabel(P) : '새 과목')}</span></h2>
+    <p class="help">위에서부터 차례로 누르면 됩니다. 끝난 일에는 ✅가 붙습니다. (${doneN}/${TODO.length})</p>
+    <div class="nextbox"><div><small>다음 할 일</small><b>${esc(next.title)}</b><span>${esc(next.desc)}</span></div><button class="b p big" data-todo="${TODO.indexOf(next)}">시작하기 →</button></div>
+    <div class="todo">${TODO.map((t, i) => `<button class="${t.done ? 'done' : ''} ${t === next ? 'cur' : ''}" data-todo="${i}"><i class="emo">${t.done ? '✅' : t.last ? '📤' : '⬜'}</i><span><b>${esc(t.title)}${t.opt ? ' <em>선택</em>' : ''}</b><small>${esc(t.desc)}</small></span><span class="go">›</span></button>`).join('')}</div>`;
+  $('#main').onclick = e => { const b = e.target.closest('[data-todo]'); if (b) TODO[+b.dataset.todo].go(); };
+}
 const pad2 = n => String(n).padStart(2, '0');
 const numOf = s => s.num || (/^\d{5}$/.test(s.sid) ? String(+s.sid.slice(3)) : '');
 const findStu = (cls, num) => P.students.find(s => String(+s.cls) === String(+cls) && String(+numOf(s)) === String(+num));
@@ -1296,12 +1437,11 @@ function downloadBlob(name, blob) {
   a.href = URL.createObjectURL(blob); a.download = name; document.body.appendChild(a); a.click(); a.remove();
   setTimeout(() => URL.revokeObjectURL(a.href), 2000);
 }
-let tab = 'setup';
+let tab = 'home';
 function go(t) {
   tab = t;
   $('#main').oninput = $('#main').onchange = $('#main').onclick = null;
-  const groups = { setup: '기본', result: '결과', prep: 'Claude와 함께', export: '내보내기' };
-  $('#nav').innerHTML = TABS.map(([k, n]) => `${groups[k] ? `<div class="grp">${groups[k]}</div>` : ''}<button class="${k === tab ? 'on' : ''}" data-tab="${k}"><i class="emo">${TAB_ICON[k] || '•'}</i>${esc(n.replace(/^[①-⑳]\s*/, ''))}</button>`).join('');
+  renderNav();
   chrome();
   VIEW[tab]();
 }
@@ -1314,6 +1454,7 @@ $('#nav').addEventListener('click', e => { const b = e.target.closest('[data-tab
 $('#subjSel').addEventListener('change', e => { const v = e.target.value; if (v === '+') addSubj(); else if (v !== SUBJ.cur) switchSubj(v); });
 
 const VIEW = {};
+VIEW.home = viewHome;
 
 // ① 기초 설정
 VIEW.setup = () => {
@@ -2265,7 +2406,6 @@ VIEW.perf = () => {
     <h2>수행평가 출제·채점</h2>
     ${noNameWarn("이름이 비어 있으면 답안에 적힌 이름과 명단을 대조할 수 없고, 넘기는 자료에 이름이 섞였는지도 검사하지 못합니다.")}
     <div class="row"><label>평가 <select id="pComp">${comps.map(c => `<option value="${c.id}" ${c.id === comp.id ? 'selected' : ''}>${esc(c.name)} (만점 ${esc(c.max)})</option>`).join('')}</select></label></div>
-    <p class="help">순서: ① 평가 설정 → ② 작업 폴더에 Claude 작업 자료 만들기 → ③ Claude 앱에서 한마디 → ④ 결과 불러오기(자동 검사) → ⑤ 확인하고 확정. 점수는 확정해야 성적에 들어갑니다.</p>
 
     <div class="card"><h3>① 평가 설정</h3>
       <div class="row">
@@ -2287,7 +2427,7 @@ VIEW.perf = () => {
       <div id="pFolder" class="muted">작업 폴더 확인 중…</div>
       ${Refs.html(cfg, perfUI, REF_ROLES, '출제')}
       <div class="row"><label style="flex:1">출제 범위·성취기준(선택) <textarea data-p="scope" style="width:100%;min-height:44px" placeholder="예: Ⅱ. 열과 에너지 1~3단원 / [12역에02-03] 열역학 제1법칙…">${esc(cfg.scope || '')}</textarea></label></div>
-      <div class="row"><button class="b p" id="pMake">출제 작업 자료 만들기</button><button class="b" id="pMadeCheck">출제 결과 검사</button><input type="file" id="pMadeFile" accept=".csv"></div>
+      <div class="row"><button class="b p" id="pMake">출제 작업 자료 만들기</button><button class="b" id="pMadeCheck">✅ Claude가 다 만들었어요 → 검사</button><input type="file" id="pMadeFile" accept=".csv"></div>
       <div id="pMadeOut">${perfUI.madeMsg || ''}</div>
     </div>
     ${Shelf.card("perf", "만든 파일 보기 (문제·채점 결과)")}
@@ -2302,7 +2442,7 @@ VIEW.perf = () => {
 
     <div class="card"><h3>④ 결과 불러오기</h3>
       <p class="help">Claude가 작업 폴더에 저장한 채점결과.xlsx(재확인용 채점결과_2.xlsx 포함)를 읽어 검사합니다. 걸린 내용은 작업 폴더의 검사결과.txt에도 적어 두므로 Claude에게 "검사결과 보고 고쳐 줘"라고 하면 됩니다.</p>
-      <div class="row"><button class="b p" id="pLoad">작업 폴더에서 불러오기</button><span class="muted">또는</span><input type="file" id="pFile" accept=".xlsx" multiple></div>
+      <div class="row"><button class="b p" id="pLoad">✅ Claude가 채점을 마쳤어요 → 불러오기</button><span class="muted">또는</span><input type="file" id="pFile" accept=".xlsx" multiple></div>
       <div id="pOut">${perfUI.msg || ''}</div>
     </div>
 
@@ -2918,7 +3058,7 @@ VIEW.prep = () => {
       </div>
       <div class="card"><h3>③ 출제 결과 검사</h3>
         <p class="help">Claude가 만든 문항정보표.csv를 검사합니다: 배점 합계, 문항 수와 번호, 정답이 하나인지, 정답 번호 쏠림·연속, 난이도 비율, 예상 평균, 근거 자료가 넣은 파일인지, 변형 문항의 바꾼 점. 작업 폴더에서 검사하면 시험지.hwpx도 봅니다: 한글 파일이 정상인지, 양식이 남아 있는지, 적힌 배점의 합, 정답·메모가 섞였는지.</p>
-        <div class="row"><button class="b p" id="xCheck">작업 폴더에서 검사</button><span class="muted">또는</span><input type="file" id="xFile" accept=".csv"></div>
+        <div class="row"><button class="b p" id="xCheck">✅ Claude가 다 만들었어요 → 검사</button><span class="muted">또는</span><input type="file" id="xFile" accept=".csv"></div>
         <div>${msg.check || ''}</div>
         ${E.plan ? `<div class="box ok">확정한 문항정보: ${E.plan.length}문항 (${esc(E.planAt || '')}). 정오표를 불러오면 문항 분석의 단원·내용 칸과 시험 총평에 쓰입니다.</div>` : ''}
       </div>`;
@@ -2942,7 +3082,7 @@ VIEW.prep = () => {
       </div>
       <div class="card"><h3>③ 결과 검사</h3>
         <p class="help">Claude가 만든 수업정보.csv와 파일을 검사합니다: 차시가 빠짐없는지, 성취기준이 교사가 적은 것인지, 근거 자료가 넣은 파일인지, 차시별 파일이 다 있는지.</p>
-        <div class="row"><button class="b p" id="lCheck">작업 폴더에서 검사</button><span class="muted">또는</span><input type="file" id="lFile" accept=".csv"></div>
+        <div class="row"><button class="b p" id="lCheck">✅ Claude가 다 만들었어요 → 검사</button><span class="muted">또는</span><input type="file" id="lFile" accept=".csv"></div>
         <div>${msg.check || ''}</div>
         ${u.info ? `<div class="box ok">확정한 차시 계획: ${u.info.length}차시 (${esc(u.infoAt || '')}). 성취기준과 함께 보관되어 세특 작성 때 쓰입니다.</div>` : ''}
       </div>` : ''}`;
@@ -3242,7 +3382,7 @@ VIEW.seteuk = () => {
       <div id="sSay">${seteukUI.say || ''}</div>
     </div>
     <div class="card"><h3>④ 초안 불러오기</h3>
-      <div class="row"><button class="b p" id="sLoad">작업 폴더에서 불러오기</button><span class="muted">또는</span><input type="file" id="sFile" accept=".csv"></div>
+      <div class="row"><button class="b p" id="sLoad">✅ Claude가 다 썼어요 → 불러오기</button><span class="muted">또는</span><input type="file" id="sFile" accept=".csv"></div>
       <div>${seteukUI.msg || ''}</div>
     </div>
     ${L ? `<div class="card"><h3>⑤ 확인하고 확정</h3>
@@ -3560,7 +3700,7 @@ VIEW.file = () => {
   };
 };
 
-{ const t = sessionStorage.getItem('gyogwa-tab'); sessionStorage.removeItem('gyogwa-tab'); go(t && VIEW[t] ? t : 'setup'); }
+{ const t = sessionStorage.getItem('gyogwa-tab'); sessionStorage.removeItem('gyogwa-tab'); go(t && VIEW[t] ? t : 'home'); }
 
 // 앱으로 설치(크롬·엣지). 웹 주소로 열었을 때만 된다(파일을 직접 연 경우는 안 됨).
 (() => {
