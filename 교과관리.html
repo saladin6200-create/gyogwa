@@ -2016,7 +2016,7 @@ async function perfFiles(comp, mode) {
     목표평균: cfg.target || null, 문항: Perf.parseItems(cfg.items).items.map(x => ({ 번호: x.id, 배점: x.pts })), 메모: cfg.note }, null, 2);
   if (mode === 'grade') {
     const tg = perfTargets(cfg);
-    if (!tg.length) throw new Error('채점할 학생이 없습니다. 명단과 대상 반을 확인하세요.');
+    if (!tg.length) throw new Error('채점할 학생이 없습니다. 왼쪽 ③ 명단에 명렬표(학번, 이름, 반)를 붙여 넣으세요. 대상 반을 정했다면 그 반 학생이 명단에 있는지도 확인하세요.');
     if (!hand) {
       if (tg.some(s => !s.code)) { const rnd = () => crypto.getRandomValues(new Uint32Array(1))[0] / 4294967296; Core.assignCodes(P.students, rnd); save(); }
       files['명단.csv'] = '\ufeff' + Core.toCSV([['임시번호'], ...tg.map(s => [s.code]).sort((a, b) => a[0].localeCompare(b[0]))]);
@@ -2110,6 +2110,7 @@ VIEW.perf = () => {
     </div>
 
     <div class="card"><h3>③ 채점 작업 자료 만들기</h3>
+      ${(() => { const n = perfTargets(cfg).length; return n ? `<p class="help">채점 대상 <b>${n}명</b> (③ 명단 기준${(cfg.classes || []).length ? `, 대상 반 ${esc(cfg.classes.join(","))}` : ""}). ${cfg.kind === "hand" ? "버튼을 누른 뒤 손글씨 답안 스캔(PDF·사진)을 같은 폴더에 넣으세요." : cfg.kind === "report" ? "아래에 학생 제출물 엑셀을 고른 뒤 버튼을 누르세요." : ""}</p>` : `<div class="box warn"><b>채점할 학생이 없습니다.</b> 왼쪽 <b>③ 명단</b>에 이 학년 학생 명렬표(학번, 이름, 반)를 붙여 넣거나, <b>② 나이스 파일 불러오기</b>로 성적 파일을 넣으면 학생이 생깁니다. 그다음 여기로 돌아와 버튼을 누르세요.</div>`; })()}
       ${cfg.kind === 'report' ? `<div class="row"><span>제출물 엑셀(학번·본문 칸이 있는 파일)</span><input type="file" id="pSub" accept=".xlsx"></div>
         ${perfUI.sub ? `<div class="box ${perfUI.sub.unknown.length ? 'warn' : 'ok'}">제출물 ${perfUI.sub.n}명을 가명 처리했습니다(이름·학번 → 임시번호, 본문 속 이름·학번도 지움).${perfUI.sub.unknown.length ? `<br>명단에 없는 제출자 ${perfUI.sub.unknown.length}명은 빠졌습니다: ${perfUI.sub.unknown.slice(0, 15).join(', ')} <button class="b" id="pAddUnknown">이 학생들을 명단에 추가</button>` : ''}${perfUI.sub.dup.length ? `<br>두 번 제출한 학생 ${perfUI.sub.dup.length}명은 아래쪽(나중) 것을 씁니다.` : ''}</div>` : ''}` : ''}
       <div class="row"><button class="b p" id="pGrade">채점 작업 자료 만들기</button></div>
