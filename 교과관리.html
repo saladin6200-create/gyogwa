@@ -1992,7 +1992,7 @@ const WorkDir = {
     return h;
   },
   folderName(comp) { return [P.gradeYear && P.gradeYear + '학년', P.subject, comp.name].filter(Boolean).join('_').replace(/[\\/:*?"<>|]/g, '_').replace(/[. ]+$/, ''); },
-  async sub(comp) { const r = await this.root(); if (!r) throw new Error('작업 폴더를 먼저 정하세요.'); return r.getDirectoryHandle(this.folderName(comp), { create: true }); },
+  async sub(comp) { const r = await this.root(); if (!P.subject) throw new Error('① 기초 설정에서 과목과 학년을 먼저 정하세요. 작업 폴더 이름(예: 2학년_역학과 에너지_수행 1)이 여기서 정해집니다.'); if (!r) throw new Error('작업 폴더를 먼저 정하세요.'); return r.getDirectoryHandle(this.folderName(comp), { create: true }); },
   async write(dir, name, data) { const fh = await dir.getFileHandle(name, { create: true }); const w = await fh.createWritable(); await w.write(data); await w.close(); },
   async list(dir) { const out = []; for await (const [n, h] of dir.entries()) if (h.kind === 'file') out.push(n); return out.sort(); },
   async read(dir, name) { return (await (await dir.getFileHandle(name)).getFile()); },
@@ -2137,7 +2137,7 @@ VIEW.perf = () => {
     const box = $('#pFolder'); if (!box) return;
     if (!WorkDir.supported && !WorkDir.override) { box.innerHTML = '이 브라우저는 작업 폴더를 쓸 수 없습니다(크롬·엣지·웨일 권장). 아래 버튼을 누르면 파일을 내려받으니, Claude 작업 폴더에 옮겨 넣으세요.'; return; }
     const h = await WorkDir.saved();
-    box.innerHTML = h ? `작업 폴더: <b>${esc(h.name)}</b> › ${esc(WorkDir.folderName(comp))} <button class="b" id="pPick">바꾸기</button>` : '<span style="color:var(--bad)">작업 폴더가 정해지지 않았습니다.</span> <button class="b p" id="pPick">작업 폴더 정하기</button> <span class="muted">Claude 앱에서 쓰는 폴더와 같은 폴더를 고르세요.</span>';
+    box.innerHTML = h ? `작업 폴더: <b>${esc(h.name)}</b> › ${esc(WorkDir.folderName(comp))} <span class="muted">(① 기초 설정의 학년·과목으로 이름을 붙입니다)</span> <button class="b" id="pPick">바꾸기</button>` : '<span style="color:var(--bad)">작업 폴더가 정해지지 않았습니다.</span> <button class="b p" id="pPick">작업 폴더 정하기</button> <span class="muted">Claude 앱에서 쓰는 폴더와 같은 폴더를 고르세요.</span>';
   })();
 
   const rerender = () => { const y = window.scrollY; VIEW.perf(); window.scrollTo(0, y); };
