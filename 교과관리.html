@@ -2154,15 +2154,43 @@ const Refs = {
 const READ_RULE = '   - 열리지 않거나 글자가 깨지는 파일(특히 한글 .hwp)이 있으면 내용을 짐작하지 말고, 그 파일을 PDF로 저장해 다시 넣어 달라고 교사에게 말하고 멈춘다. 스캔 PDF는 그림으로 읽고, 읽기 어려운 쪽은 교사에게 알린다.';
 const DOC_RULE = '- 교사가 한글(HWP)로 옮겨 고치므로 학생용·교사용 문서는 편집할 수 있는 워드(.docx)로 만든다. PDF로만 만들지 않는다. 문단 정렬은 기본값 그대로 둔다. 수식과 기호는 복사해도 사라지지 않게 일반 글자로 쓴다(예: v = 2 m/s, F = ma, x², Δt). 수식 개체나 그림으로 넣지 않는다.';
 
+// 지필·수행 출제 지시서에 함께 쓰는 그림 만드는 법. prev: 기출 자료의 용도 이름
+const figHow = prev => [
+  `1. 바탕 그림은 "출제 범위" 자료에서 먼저 찾고, 없으면 "${prev}"에서 출제 범위 안의 내용을 그린 것을 찾는다. 둘 다 없는데 그림이 꼭 필요하면 자료의 설명과 수치만으로 새로 그린다.`,
+  '2. 원본을 오려서 그대로 붙이지 않는다. 문항에 맞게 상황, 배치, 수치, 기호, 축 범위 등을 바꿔 코드(예: matplotlib, SVG)로 다시 그린다. 다시 그리기 어려운 사진·지도는 필요한 부분만 남기고 기호와 표시를 고쳐 쓴다.',
+  '3. 다시 그려도 과학적·사실적 관계는 원본과 같아야 한다. 그래프는 어림으로 그리지 말고 식이나 값으로 계산해 그린다. 힘의 방향, 회로 연결, 축 이름과 단위, 눈금을 하나씩 확인한다.',
+  `4. ${prev}의 그림과 같은 모양으로 그린다: 흑백 선 그림, 흰 배경, 색으로만 구분하지 않기(실선·점선·무늬로 구분), 기호와 글자는 인쇄했을 때 본문 크기 정도. 300dpi 이상 PNG로 저장한다. 그림 속 한글이 깨지지 않게 한글 글꼴을 지정한다.`,
+  '5. 그림을 보아야 문제가 풀리게 한다. 발문에 이미 다 적힌 내용을 되풀이하는 장식 그림은 넣지 않는다. 그림에 정답이 드러나지 않게 한다.',
+  '6. 그린 뒤 이미지를 직접 열어 본다. 글자 겹침, 잘림, 발문·선지·정답과 다른 수치나 기호가 있으면 고친다.',
+];
+const FIG_COLS = [
+  '   - 그림: 이 문항에 넣은 그림 파일 이름(여러 개면 ;로 구분). 그림이 없으면 "없음: 이유"(예: 없음: 용어 뜻을 묻는 문항).',
+  '   - 바탕 그림: 파일 이름 / 쪽과 그림 번호 / 바꾼 점(예: 교과서.pdf / 45쪽 그림 Ⅱ-3 / 경사각과 물체 수를 바꿈). 바탕으로 삼을 그림이 없어 새로 그렸으면 "새로 그림: 이유". 그림이 없는 문항은 비운다.',
+];
+const FIG_SCAN = 'PDF는 글자만 뽑아 읽지 말고 쪽을 그림으로 바꿔 직접 본다. 글자만 뽑으면 그림을 놓친다.';
+const figList = v => !v || /^없음/.test(v) ? [] : Refs.split(v);
+// 한 문항의 그림·바탕 그림 칸 검사
+function checkFig(W, x, cfg, errors, warns) {
+  if (!x.fig) warns.push(`${W}: 그림 칸이 비어 있습니다. 그림 파일 이름이나 "없음: 이유"를 적게 하세요.`);
+  else if (/^없음[\s:：.]*$/.test(x.fig)) warns.push(`${W}: 그림이 없는 이유가 적혀 있지 않습니다.`);
+  if (!x.figs.length) return;
+  if (!x.figSrc) errors.push(`${W}: 그림이 있는데 바탕 그림(자료 이름과 쪽)이 비어 있습니다.`);
+  else if (/^새로\s*그림/.test(x.figSrc)) warns.push(`${W}: 참고 자료의 그림을 쓰지 않고 새로 그렸습니다(${x.figSrc}). 내용이 맞는지 확인하세요.`);
+  else if (!(cfg.refs || []).some(r => x.figSrc.includes(r.name))) errors.push(`${W}: 바탕 그림 "${x.figSrc}"에 교사가 넣은 참고 자료 이름이 없습니다.`);
+}
+const NO_FIG = '그림이 든 문항이 하나도 없습니다. 참고 자료에 쓸 그림이 있는지 Claude에게 다시 찾아보라고 하세요.';
+const OLD_FIG = csv => `${csv}에 "그림" 칸이 없어 그림 문항을 확인하지 못했습니다. 예전 지시서로 만든 것이면 "출제 작업 자료 만들기"를 다시 누르고 Claude에게 새 지시서대로 그림을 넣어 달라고 하세요.`;
+
 // 출제 결과(문항정보.csv) 검사: 근거 자료가 실제로 넣은 파일인지, 배점 합이 만점인지
 function checkMade(text, cfg) {
-  const errors = [], rows = [];
+  const errors = [], warns = [], rows = [];
   const t = Core.parseTable(String(text).replace(/^\ufeff/, ''));
-  if (!t.length) return { errors: ['문항정보.csv가 비어 있습니다.'], rows };
+  if (!t.length) return { errors: ['문항정보.csv가 비어 있습니다.'], warns: [], rows };
   const head = t[0].map(h => String(h).replace(/\s+/g, ''));
   const ci = n => head.indexOf(n);
-  for (const n of ['문항', '배점', '근거자료', '위치']) if (ci(n) < 0) errors.push(`"${n}" 칸이 없습니다. 머리글: 문항,배점,근거 자료,위치,참고한 문항,비고`);
-  if (errors.length) return { errors, rows };
+  for (const n of ['문항', '배점', '근거자료', '위치']) if (ci(n) < 0) errors.push(`"${n}" 칸이 없습니다. 머리글: 문항,배점,근거 자료,위치,참고한 문항,그림,바탕 그림,비고`);
+  if (errors.length) return { errors, warns, rows };
+  const hasFig = ci('그림') >= 0;
   const refs = (cfg.refs || []).map(r => r.name);
   const seen = new Set(); let sum = Core.F(0n);
   t.slice(1).forEach((r, i) => {
@@ -2176,12 +2204,17 @@ function checkMade(text, cfg) {
     if (!src.length) errors.push(`${at} 문항 ${id}: 근거 자료가 비어 있습니다. 근거 없는 문항은 쓸 수 없습니다.`);
     for (const s of src) if (!refs.includes(s)) errors.push(`${at} 문항 ${id}: 근거 자료 "${s}"은(는) 교사가 넣은 참고 자료가 아닙니다.`);
     if (!pos) errors.push(`${at} 문항 ${id}: 위치(쪽, 단원, 문항 번호)가 비어 있습니다.`);
-    rows.push({ id, pts, src: src.join('; '), pos, ref });
+    const x = { id, pts, src: src.join('; '), pos, ref, fig: String(r[ci('그림')] ?? '').trim(), figSrc: String(r[ci('바탕그림')] ?? '').trim() };
+    x.figs = figList(x.fig);
+    if (hasFig) checkFig(`${at} 문항 ${id}`, x, cfg, errors, warns);
+    rows.push(x);
   });
   if (!rows.length) errors.push('문항 줄이 없습니다.');
   const rawMax = Core.parse(cfg.rawMax);
   if (rows.length && rawMax && Core.cmp(sum, rawMax) !== 0) errors.push(`배점 합계 ${Core.fmt(sum, 2).replace(/\.?0+$/, '')}점이 원점수 만점 ${cfg.rawMax}점과 다릅니다.`);
-  return { errors, rows };
+  if (cfg.kind === 'hand' && !hasFig) warns.push(OLD_FIG('문항정보.csv'));
+  else if (hasFig && rows.length && !rows.some(x => x.figs.length)) warns.push(NO_FIG);
+  return { errors, warns, rows };
 }
 
 function perfInstructions(comp, cfg, mode) {
@@ -2220,33 +2253,40 @@ function perfInstructions(comp, cfg, mode) {
     if (cfg.scope?.trim()) L.push('', `출제 범위·성취기준(교사 입력): ${cfg.scope.trim().replace(/\n/g, ' / ')}`);
     L.push('');
     L.push('## 반드시 지킬 것', '');
-    L.push('1. 문항의 내용(개념, 공식, 수치, 그림, 사례)은 "출제 범위" 자료에 있는 것만 쓴다. 자료에 없는 개념이나 교육과정 밖 내용, 출처를 댈 수 없는 수치와 사례는 넣지 않는다.');
+    L.push('1. 문항의 내용(개념, 공식, 수치, 그림, 사례)은 "출제 범위" 자료에 있는 것만 쓴다(그림의 바탕은 6번을 따른다). 자료에 없는 개념이나 교육과정 밖 내용, 출처를 댈 수 없는 수치와 사례는 넣지 않는다.');
     L.push('2. "문항 형식" 자료가 있으면 발문 방식, 배점 표기, 문항 수와 분량, 조건 제시 방법을 그 자료에 맞춘다. 마음대로 새 형식을 만들지 않는다.');
     L.push('3. "기출·예시 문항"은 그대로 옮기지 않는다. 상황, 수치, 조건을 바꿔 변형하고, 어느 문항을 바탕으로 했는지 적는다. 교사가 그대로 쓰라고 하면 그대로 쓴다.');
     L.push('4. 자료만으로 문항을 만들기 부족하면 지어내지 말고, 어떤 자료가 더 필요한지 교사에게 말하고 멈춘다.');
     L.push(READ_RULE);
     L.push('5. 문항마다 근거를 문항정보.csv에 남긴다(아래 형식). 근거를 댈 수 없는 문항은 만들지 않는다.');
+    L.push(hand
+      ? '6. 그림(그래프, 실험 장치, 모식도, 지도, 사진, 도표 포함)을 적극적으로 쓴다. 참고 자료에 관련 그림이 있는 내용은 되도록 그 그림을 바탕으로 다시 그리거나 고쳐서 문항에 넣는다. 글로만 된 문항은 그림이 필요 없거나 바탕으로 삼을 그림이 없을 때만 낸다. 자세한 방법은 아래 "그림 만드는 법"을 따른다.'
+      : '6. 과제에 나오는 실험 장치, 자료, 현상을 설명할 그림이 참고 자료에 있으면 되도록 그 그림을 바탕으로 다시 그리거나 고쳐서 과제안내문에 넣는다. 자세한 방법은 아래 "그림 만드는 법"을 따른다.');
     L.push('');
     L.push('## 할 일', '');
-    L.push('1. 참고 자료를 모두 읽고, 출제 범위에 들어가는 단원과 내용을 채팅에 짧게 정리해 교사에게 확인받는다.');
+    L.push(`1. 참고 자료를 모두 읽고, 출제 범위에 들어가는 단원과 내용, 쓸 만한 그림 목록(자료 이름, 쪽, 무엇을 그린 그림인지, 어디에 쓸지)을 채팅에 짧게 정리해 교사에게 확인받는다. ${FIG_SCAN}`);
     if (hand) {
       L.push(`2. 서술형 문항을 만든다. 문항마다 배점을 "풀이 n점, 결과 n점"처럼 나누어 적고, 배점 합이 정확히 ${cfg.rawMax}점이 되게 한다. 다 만든 뒤 배점을 다시 더해 확인한다.`);
       L.push('3. 문항마다 모범 답안을 직접 풀어 확인한다. 답이 하나로 정해지지 않거나 조건이 부족한 문항은 고친다.');
     } else {
-      L.push(`2. 과제안내문.md를 만든다(학생 배부용): 과제 내용, 제출 형식과 분량, 제출 기한 칸(비워 둠), 평가 요소와 배점(합계 ${cfg.rawMax}점).`);
+      L.push(`2. 과제안내문.docx를 만든다(학생 배부용, 편집할 수 있는 워드): 과제 내용과 그림(문서 안에 넣고, 그림_1.png처럼 파일로도 이 폴더에 남긴다), 제출 형식과 분량, 제출 기한 칸(비워 둠), 평가 요소와 배점(합계 ${cfg.rawMax}점).`);
     }
     L.push(`${hand ? 4 : 3}. 채점기준.md를 만든다.`);
     L.push(hand ? '   - 문항별 표: | 문항 | 배점(풀이/결과) | 정답 | 인정하는 답 | 부분 점수 | 감점 |' : '   - 평가 요소별 표: | 평가 요소 | 배점 | 상 | 중 | 하 | 감점 |  (수준별 점수와 판단 조건을 구체적으로)');
     L.push('   - 감점은 학생이 실제로 할 만한 실수로 정한다(단위 누락, 부호 오류, 식은 맞고 계산 실수, 결론만 쓰고 근거 없음, 출처 표기 없음 등).');
     if (cfg.target) L.push(`   - 목표 평균 ${cfg.target}점이 나오도록 난이도를 배분한다. 각 문항의 예상 정답률을 채점기준.md 끝에 "예상 난이도" 표로 적는다(교사 확인용).`);
     L.push(`${hand ? 5 : 4}. 문항정보.csv를 만든다. 1행 머리글, 한 줄에 한 ${hand ? '문항' : '평가 요소'}:`);
-    L.push('', '   문항,배점,근거 자료,위치,참고한 문항,비고', '');
+    L.push('', `   문항,배점,근거 자료,위치,참고한 문항,${hand ? '그림,바탕 그림,' : ''}비고`, '');
     L.push(`   - 문항: ${hand ? '1-1, 1-2처럼 하위 문항까지' : '평가 요소 번호(1, 2, 3 …)'}. 배점: 숫자만. 배점 합계 = ${cfg.rawMax}.`);
     L.push('   - 근거 자료: 참고자료 폴더의 파일 이름 그대로(여러 개면 ; 로 구분). 위치: 쪽, 단원, 문항 번호처럼 찾아볼 수 있게.');
     L.push('   - 참고한 문항: 기출·예시 문항을 바탕으로 했으면 그 파일과 문항 번호, 아니면 비움.');
-    L.push(`${hand ? 6 : 5}. 다 만들면 채팅에 요약을 보여 주고, 교사에게 "프로그램에서 출제 결과 검사를 누르세요"라고 알린다. 프로그램이 출제검사.txt를 남기면 그대로 고친다.`);
-    if (hand) L.push('7. 교사 확인이 끝나면 시험지.md(학생 배부용, 문항과 배점만)를 만든다.');
+    if (hand) {
+      L.push(...FIG_COLS);
+      L.push('6. 시험지.docx를 만든다(학생 배부용, 편집할 수 있는 워드). 문항, 그림, 배점, 답 쓸 자리만 넣고 정답·근거·메모는 넣지 않는다. 그림은 발문 바로 아래에 실제로 넣는다. "[그림: …]"처럼 글자로 자리만 남기지 않는다. 넣은 그림은 그림_1-1번.png처럼 문항 번호를 붙여 이 폴더에 파일로도 남긴다(하위 폴더에 넣지 않는다). 수식과 기호는 일반 글자로 쓴다(x², Δt, v = 2 m/s).');
+    }
+    L.push(`${hand ? 7 : 5}. 다 만들면 채팅에 요약을 보여 주고, 교사에게 "프로그램에서 출제 결과 검사를 누르세요"라고 알린다. 프로그램이 출제검사.txt를 남기면 그대로 고친다.`);
     L.push('');
+    L.push('## 그림 만드는 법', '', ...figHow('기출·예시 문항'), '');
   } else {
     L.push('## 1단계: 채점 기준 확인', '');
     L.push('1. 채점기준.md가 있으면 그대로 쓴다. 없으면 만든다.');
@@ -2550,21 +2590,41 @@ VIEW.perf = () => {
   };
 };
 
+// 워드 파일 본문에 실제로 들어 있는 그림 수(같은 그림은 하나로 셈)
+async function docxPics(buf) {
+  const ents = await Xlsx.unzip(buf), get = n => { const e = ents.find(x => x.name === n); return e && new DOMParser().parseFromString(new TextDecoder().decode(e.data), 'application/xml'); };
+  const doc = get('word/document.xml'), rel = get('word/_rels/document.xml.rels');
+  if (!doc) throw new Error('워드 문서(.docx)가 아닙니다.');
+  const to = {}; if (rel) for (const r of rel.getElementsByTagNameNS('*', 'Relationship')) to[r.getAttribute('Id')] = 'word/' + (r.getAttribute('Target') || '').replace(/^\/?word\//, '');
+  const R = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+  const used = [...doc.getElementsByTagNameNS('*', 'blip')].map(b => to[b.getAttributeNS(R, 'embed')]);
+  return new Set(used.filter(n => n && ents.some(e => e.name === n && e.data.length))).size;
+}
 async function perfMadeCheck(text, comp, dir) {
   const cfg = perfOf(comp.id).cfg, res = checkMade(text, cfg);
   const files = dir ? await WorkDir.list(dir) : [];
-  const need = cfg.kind === 'hand' ? ['채점기준.md'] : ['과제안내문.md', '채점기준.md'];
-  const warns = dir ? need.filter(n => !files.includes(n)).map(n => `${n}이(가) 아직 없습니다.`) : [];
-  const report = res.errors.length ? `출제 검사: 고칠 것 ${res.errors.length}개\n\n${res.errors.join('\n')}\n` : `출제 검사: 이상 없음 (${res.rows.length}문항, 근거 자료 모두 확인)\n${warns.length ? '\n' + warns.join('\n') + '\n' : ''}`;
+  const doc = cfg.kind === 'hand' ? '시험지' : '과제안내문', warns = res.warns;
+  if (dir) {
+    // 예전 지시서는 .md로 만들었다
+    if (!files.some(n => n === doc + '.docx' || n === doc + '.md')) warns.push(`${doc}.docx가 아직 없습니다.`);
+    if (!files.includes('채점기준.md')) warns.push('채점기준.md가 아직 없습니다.');
+    const figs = new Map(res.rows.flatMap(x => x.figs.map(f => [f, x.id])));
+    for (const [f, id] of figs) if (!files.includes(f)) res.errors.push(`문항 ${id}: 그림 파일 "${f}"이(가) 작업 폴더에 없습니다.`);
+    if (figs.size && files.includes(doc + '.docx')) try {
+      const put = await docxPics(await (await WorkDir.read(dir, doc + '.docx')).arrayBuffer());
+      if (put < figs.size) res.errors.push(`문항정보에는 그림이 ${figs.size}개인데 ${doc}.docx에는 ${put}개만 들어 있습니다.`);
+    } catch (e) { res.errors.push(`${doc}.docx를 열 수 없습니다: ${e.message}`); }
+  }
+  const report = res.errors.length ? `출제 검사: 고칠 것 ${res.errors.length}개\n\n${res.errors.join('\n')}\n${warns.length ? `\n확인할 것\n${warns.join('\n')}\n` : ''}` : `출제 검사: 이상 없음 (${res.rows.length}문항, 근거 자료 모두 확인)\n${warns.length ? '\n' + warns.join('\n') + '\n' : ''}`;
   if (dir) try { await WorkDir.write(dir, '출제검사.txt', '\ufeff' + report.replace(/\n/g, '\r\n')); } catch (e) {}
-  const table = res.rows.length ? `<div class="scroll" style="max-height:40vh"><table><thead><tr><th>문항</th><th>배점</th><th>근거 자료</th><th>위치</th><th>참고한 문항</th></tr></thead><tbody>${res.rows.map(r => `<tr><td>${esc(r.id)}</td><td>${esc(r.pts)}</td><td class="l">${esc(r.src)}</td><td class="l">${esc(r.pos)}</td><td class="l">${esc(r.ref)}</td></tr>`).join('')}</tbody></table></div>` : '';
+  const table = res.rows.length ? `<div class="scroll" style="max-height:40vh"><table><thead><tr><th>문항</th><th>배점</th><th>근거 자료</th><th>위치</th><th>참고한 문항</th><th>그림 ← 바탕 그림</th></tr></thead><tbody>${res.rows.map(r => `<tr><td>${esc(r.id)}</td><td>${esc(r.pts)}</td><td class="l">${esc(r.src)}</td><td class="l">${esc(r.pos)}</td><td class="l">${esc(r.ref)}</td><td class="l">${esc(r.figs.length ? r.figs.join('; ') + ' ← ' + r.figSrc : r.fig)}</td></tr>`).join('')}</tbody></table></div>` : '';
   if (res.errors.length) {
     perfUI.madeItems = null;
-    perfUI.madeMsg = `<div class="box err"><b>출제 결과에 고칠 것 ${res.errors.length}개</b>${dir ? ' (작업 폴더의 출제검사.txt에도 적었습니다. Claude에게 "출제검사 보고 고쳐 줘"라고 하세요.)' : ''}<br>${res.errors.slice(0, 25).map(esc).join('<br>')}</div>${table}`;
+    perfUI.madeMsg = `<div class="box err"><b>출제 결과에 고칠 것 ${res.errors.length}개</b>${dir ? ' (작업 폴더의 출제검사.txt에도 적었습니다. Claude에게 "출제검사 보고 고쳐 줘"라고 하세요.)' : ''}<br>${res.errors.slice(0, 25).map(esc).join('<br>')}</div>${warns.length ? `<div class="box warn"><b>확인할 것</b><br>${warns.slice(0, 25).map(esc).join('<br>')}</div>` : ''}${table}`;
   } else {
     perfUI.madeItems = res.rows.map(r => `${r.id}:${r.pts}`).join(', ');
-    perfUI.madeMsg = `<div class="box ok"><b>출제 검사 통과.</b> ${res.rows.length}문항, 배점 합계 ${esc(cfg.rawMax)}점, 모든 문항의 근거가 넣은 참고 자료에 있습니다. 근거 위치가 맞는지는 표를 보고 확인하세요.${warns.length ? '<br>' + warns.map(esc).join('<br>') : ''}
-      <div class="row"><button class="b p" id="pUseItems">이 문항 배점을 평가 설정에 넣기</button></div></div>${table}`;
+    perfUI.madeMsg = `<div class="box ok"><b>출제 검사 통과.</b> ${res.rows.length}문항, 배점 합계 ${esc(cfg.rawMax)}점, 모든 문항의 근거가 넣은 참고 자료에 있습니다. 근거 위치가 맞는지는 표를 보고 확인하세요.${res.rows.some(r => r.figs.length) ? ` 그림 문항 ${res.rows.filter(r => r.figs.length).length}개.` : ''}
+      <div class="row"><button class="b p" id="pUseItems">이 문항 배점을 평가 설정에 넣기</button></div></div>${warns.length ? `<div class="box warn"><b>확인할 것</b><br>${warns.slice(0, 25).map(esc).join('<br>')}</div>` : ''}${table}`;
   }
 }
 
@@ -2863,18 +2923,11 @@ function examInstructions(comp, cfg) {
   L.push('   - 성취기준: 코드(예: [12물리01-02]). 단원·내용: 짧게(분석표와 협의록에 그대로 쓰임). 난이도: 상, 중, 하 중 하나. 예상 정답률: 0~100 숫자.');
   L.push('   - 근거 자료: 참고자료 폴더의 파일 이름 그대로(여러 개면 ;로 구분). 위치: 쪽, 단원, 문항 번호처럼 찾아볼 수 있게.');
   L.push('   - 참고한 문항: 이전 시험지 문항을 바탕으로 했으면 파일과 문항 번호. 그때는 바꾼 점을 꼭 적는다(예: 소재를 엘리베이터로, 그래프를 표로).');
-  L.push('   - 그림: 이 문항에 넣은 그림 파일 이름(여러 개면 ;로 구분). 그림이 없으면 "없음: 이유"(예: 없음: 용어 뜻을 묻는 문항).');
-  L.push('   - 바탕 그림: 파일 이름 / 쪽과 그림 번호 / 바꾼 점(예: 교과서.pdf / 45쪽 그림 Ⅱ-3 / 경사각과 물체 수를 바꿈). 바탕으로 삼을 그림이 없어 새로 그렸으면 "새로 그림: 이유". 그림이 없는 문항은 비운다.');
+  L.push(...FIG_COLS);
   L.push('   - 비고: 교사가 복수 정답으로 정한 문항은 "복수 정답"이라고 적는다.');
   L.push(`${n++}. 다 만들면 채팅에 요약(문항 수, 배점, 예상 평균, 정답 번호 분포)을 보여 주고, 교사에게 "프로그램에서 출제 결과 검사를 누르세요"라고 알린다. 프로그램이 출제검사.txt를 남기면 그대로 고친다.`);
   L.push('');
-  L.push('## 그림 만드는 법', '');
-  L.push('1. 바탕 그림은 "출제 범위" 자료에서 먼저 찾고, 없으면 "이전 시험지"에서 출제 범위 안의 내용을 그린 것을 찾는다. 둘 다 없는데 그림이 꼭 필요하면 자료의 설명과 수치만으로 새로 그린다.');
-  L.push('2. 원본을 오려서 그대로 붙이지 않는다. 문항에 맞게 상황, 배치, 수치, 기호, 축 범위 등을 바꿔 코드(예: matplotlib, SVG)로 다시 그린다. 다시 그리기 어려운 사진·지도는 필요한 부분만 남기고 기호와 표시를 고쳐 쓴다.');
-  L.push('3. 다시 그려도 과학적·사실적 관계는 원본과 같아야 한다. 그래프는 어림으로 그리지 말고 식이나 값으로 계산해 그린다. 힘의 방향, 회로 연결, 축 이름과 단위, 눈금을 하나씩 확인한다.');
-  L.push('4. 이전 시험지의 그림과 같은 모양으로 그린다: 흑백 선 그림, 흰 배경, 색으로만 구분하지 않기(실선·점선·무늬로 구분), 기호와 글자는 인쇄했을 때 본문 크기 정도. 300dpi 이상 PNG로 저장한다. 그림 속 한글이 깨지지 않게 한글 글꼴을 지정한다.');
-  L.push('5. 그림을 보아야 문제가 풀리게 한다. 발문에 이미 다 적힌 내용을 되풀이하는 장식 그림은 넣지 않는다. 그림에 정답이 드러나지 않게 한다.');
-  L.push('6. 그린 뒤 이미지를 직접 열어 본다. 글자 겹침, 잘림, 발문·선지·정답과 다른 수치나 기호가 있으면 고친다.');
+  L.push('## 그림 만드는 법', '', ...figHow('이전 시험지'));
   L.push('');
   L.push('## 시험지 만드는 법 (한글 .hwpx)', '');
   L.push(`1. 참고자료/${tpl[0] || '(시험지 양식).hwpx'}를 복사해 시험지.hwpx로 만든다. hwpx는 zip 파일이고 본문은 Contents/section0.xml(쪽 구역이 여럿이면 section1.xml …)에 있다. 양식 파일 자체는 고치지 않는다.`);
@@ -2930,16 +2983,8 @@ function checkExam(text, cfg, comp) {
     if (!x.pos) errors.push(`${W}: 위치(쪽, 단원, 문항 번호)가 비어 있습니다.`);
     if (x.ref && !x.chg) errors.push(`${W}: 참고한 문항(${x.ref})이 있는데 바꾼 점이 비어 있습니다.`);
     if (x.ref && x.chg && /^(수치|숫자|값|조건 수치)(만)?\s*(변경|바꿈|바꾸었음|수정)?\.?$/.test(x.chg)) warns.push(`${W}: 바꾼 점이 "${x.chg}"뿐입니다. 숫자만 바꾼 문항은 같은 문제로 봅니다.`);
-    x.figs = !x.fig || /^없음/.test(x.fig) ? [] : Refs.split(x.fig);
-    if (ci('그림') >= 0) {
-      if (!x.fig) warns.push(`${W}: 그림 칸이 비어 있습니다. 그림 파일 이름이나 "없음: 이유"를 적게 하세요.`);
-      else if (/^없음[\s:：.]*$/.test(x.fig)) warns.push(`${W}: 그림이 없는 이유가 적혀 있지 않습니다.`);
-      if (x.figs.length) {
-        if (!x.figSrc) errors.push(`${W}: 그림이 있는데 바탕 그림(자료 이름과 쪽)이 비어 있습니다.`);
-        else if (/^새로\s*그림/.test(x.figSrc)) warns.push(`${W}: 참고 자료의 그림을 쓰지 않고 새로 그렸습니다(${x.figSrc}). 내용이 맞는지 확인하세요.`);
-        else if (!(cfg.refs || []).some(r => x.figSrc.includes(r.name))) errors.push(`${W}: 바탕 그림 "${x.figSrc}"에 교사가 넣은 참고 자료 이름이 없습니다.`);
-      }
-    }
+    x.figs = figList(x.fig);
+    if (ci('그림') >= 0) checkFig(W, x, cfg, errors, warns);
     if (!x.std) warns.push(`${W}: 성취기준이 비어 있습니다.`);
     const codes = (cfg.scope || '').match(STD_RE);
     if (codes && x.std) for (const c of x.std.match(STD_RE) || []) if (!codes.includes(c)) warns.push(`${W}: 성취기준 ${c}은(는) 교사가 적은 출제 범위에 없습니다.`);
@@ -2959,8 +3004,8 @@ function checkExam(text, cfg, comp) {
   if (Core.parse(cfg.subPts || '0') && Core.cmp(bS, Core.parse(cfg.subPts || '0')) !== 0) errors.push(`서답형 배점 합 ${fnum(bS)}점이 설정 ${cfg.subPts || 0}점과 다릅니다.`);
   if (Core.parse(comp.max) && Core.cmp(tS, Core.parse(comp.max)) !== 0) errors.push(`전체 배점 합 ${fnum(tS)}점이 만점 ${comp.max}점과 다릅니다.`);
   const figN = rows.filter(x => x.figs.length).length;
-  if (ci('그림') < 0) warns.push('문항정보표.csv에 "그림" 칸이 없어 그림 문항을 확인하지 못했습니다. 예전 지시서로 만든 것이면 "출제 작업 자료 만들기"를 다시 누르고 Claude에게 새 지시서대로 그림을 넣어 달라고 하세요.');
-  else if (rows.length && !figN) warns.push('그림이 든 문항이 하나도 없습니다. 참고 자료에 쓸 그림이 있는지 Claude에게 다시 찾아보라고 하세요.');
+  if (ci('그림') < 0) warns.push(OLD_FIG('문항정보표.csv'));
+  else if (rows.length && !figN) warns.push(NO_FIG);
   // 정답 번호 분포
   const dist = Array.from({ length: ch.k }, () => 0);
   for (const x of sel) if (x.a) dist[+x.a - 1]++;
