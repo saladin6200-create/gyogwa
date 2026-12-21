@@ -107,6 +107,16 @@
   .stats div:nth-child(5n+2) { background:#eef8ff; } .stats div:nth-child(5n+3) { background:#effaf4; } .stats div:nth-child(5n+4) { background:#fff6ea; } .stats div:nth-child(5n+5) { background:#fdf0f6; }
   .stats b { display:block; font-size:24px; color:var(--ink); letter-spacing:-.5px; margin-bottom:2px; }
   .bar { display:inline-block; height:10px; background:linear-gradient(90deg,#8b95ff,var(--main2)); border-radius:6px; vertical-align:middle; }
+  .subj { margin:0 4px 6px; padding:10px 12px 12px; border-radius:14px; background:var(--soft); border:1px solid var(--line); }
+  .subj span { display:block; font-size:11.5px; font-weight:700; color:#a2a8bb; margin-bottom:5px; }
+  .subj select { width:100%; font-weight:700; background:#fff; }
+  .viewer { position:fixed; inset:0; z-index:50; background:rgba(20,25,50,.45); display:flex; align-items:center; justify-content:center; padding:24px; }
+  .viewer.hide { display:none; }
+  .vbox { background:#fff; width:min(1000px,100%); height:90vh; border-radius:18px; box-shadow:0 20px 60px rgba(0,0,0,.25); display:flex; flex-direction:column; overflow:hidden; }
+  .vhead { display:flex; align-items:center; gap:8px; padding:14px 18px; border-bottom:1px solid var(--line); }
+  .vbody { flex:1; overflow:auto; padding:22px 28px; }
+  .doc p { margin:0 0 4px; line-height:1.8; white-space:pre-wrap; }
+  .doc table { margin:8px 0 12px; }
   .install { margin:18px 4px 4px; padding:14px; border-radius:14px; background:linear-gradient(135deg,#eef0fe,#f4eefe); }
   .install button { width:100%; }
   .install p { margin:8px 2px 0; font-size:12px; color:var(--muted); line-height:1.5; }
@@ -137,9 +147,11 @@
 </style>
 </head>
 <body>
+<div id="viewer" class="viewer hide"><div class="vbox"><div class="vhead"><b id="vTitle"></b><span style="flex:1"></span><button class="b p" id="vOpen">열기(내려받기)</button><button class="b" id="vClose" onclick="this.closest('.viewer').classList.add('hide')">닫기 ✕</button></div><div id="vBody" class="vbody"></div></div></div>
 <div class="app">
   <aside>
     <div class="brand"><svg class="logo" viewBox="0 0 512 512" aria-hidden="true"><defs><linearGradient id="lg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#6f7cff"/><stop offset="1" stop-color="#9b6bff"/></linearGradient></defs><rect width="512" height="512" rx="118" fill="url(#lg)"/><rect x="136" y="116" width="240" height="304" rx="30" fill="#fff"/><rect x="196" y="88" width="120" height="60" rx="20" fill="#dee2ff"/><rect x="236" y="100" width="40" height="16" rx="8" fill="#8c78fa"/><path d="M196 284 242 330 322 238" fill="none" stroke="#5865f2" stroke-width="34" stroke-linecap="round" stroke-linejoin="round"/></svg><h1>평가도우미<small>성적 · 출제 · 채점 · 세특</small></h1></div>
+    <div class="subj"><span>지금 과목</span><select id="subjSel"></select></div>
     <nav id="nav"></nav>
     <div id="installBox" class="install hide"><button class="b p" id="installBtn">💻 앱으로 설치</button><p>바탕화면·작업 표시줄 아이콘으로 바로 열리고, 인터넷이 없어도 됩니다.</p></div>
   </aside>
@@ -1191,8 +1203,15 @@ const Perf = (() => {
 
 <script>
 // ───────────── 화면 ─────────────
-const KEY = 'gyogwa-v1';
-const $ = (s, el = document) => el.querySelector(s);
+// 여러 학년·과목: 과목마다 따로 저장한다. 첫 과목은 예전 자리(gyogwa-v1)를 그대로 써서 이미 입력한 자료가 남는다.
+const LIST_KEY = 'gyogwa-list';
+const keyOf = id => id === 'a' ? 'gyogwa-v1' : 'gyogwa-v1-' + id;
+let SUBJ = null;
+try { SUBJ = JSON.parse(localStorage.getItem(LIST_KEY)); } catch (e) {}
+if (!SUBJ || !Array.isArray(SUBJ.items) || !SUBJ.items.length) SUBJ = { cur: 'a', items: [{ id: 'a' }] };
+if (!SUBJ.items.some(x => x.id === SUBJ.cur)) SUBJ.cur = SUBJ.items[0].id;
+let KEY = keyOf(SUBJ.cur);
+const $ =(s, el = document) => el.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
 function blank() {
@@ -1220,6 +1239,31 @@ function save() {
       $('#saveState').textContent = '자동 저장됨 ' + new Date().toLocaleTimeString('ko-KR');
     } catch (e) { $('#saveState').textContent = '자동 저장 실패: 저장 파일로 내보내세요'; }
   }, 300);
+}
+
+// ── 과목 목록 ──
+const subjOf = id => { if (id === SUBJ.cur) return P; try { return JSON.parse(localStorage.getItem(keyOf(id))) || blank(); } catch (e) { return blank(); } };
+const subjLabel = p => `${p.gradeYear ? p.gradeYear + '학년 ' : ''}${p.subject || '(과목 이름 없음)'}${p.year || p.semester ? ` · ${[p.year && p.year + '년', p.semester && p.semester + '학기'].filter(Boolean).join(' ')}` : ''}`;
+function saveNow() { clearTimeout(saveTimer); localStorage.setItem(KEY, JSON.stringify(P)); localStorage.setItem(LIST_KEY, JSON.stringify(SUBJ)); }
+function switchSubj(id, toTab) {
+  saveNow(); SUBJ.cur = id; localStorage.setItem(LIST_KEY, JSON.stringify(SUBJ));
+  if (toTab) sessionStorage.setItem('gyogwa-tab', toTab);
+  location.reload(); // 화면 상태(불러온 파일, 검사 결과)를 깨끗이 비우려고 새로 연다
+}
+function addSubj() {
+  const id = Date.now().toString(36);
+  const np = blank(); np.year = P.year; np.semester = P.semester; np.teacher = P.teacher; np.teacherNames = P.teacherNames;
+  saveNow(); localStorage.setItem(keyOf(id), JSON.stringify(np));
+  SUBJ.items.push({ id }); switchSubj(id, 'setup');
+}
+function deleteSubj(id) {
+  const p = subjOf(id);
+  if (!confirm(`"${subjLabel(p)}" 과목을 지울까요?\n학생 ${(p.students || []).length}명과 점수·설정이 이 컴퓨터에서 지워지고 되돌릴 수 없습니다. 필요하면 먼저 ⑫ 저장·불러오기에서 저장 파일로 내보내세요.\n(작업 폴더의 파일은 그대로 남습니다.)`)) return;
+  localStorage.removeItem(keyOf(id));
+  SUBJ.items = SUBJ.items.filter(x => x.id !== id);
+  if (!SUBJ.items.length) SUBJ.items = [{ id: 'a' }];
+  if (id === SUBJ.cur) { SUBJ.cur = SUBJ.items[0].id; localStorage.setItem(LIST_KEY, JSON.stringify(SUBJ)); location.reload(); }
+  else { localStorage.setItem(LIST_KEY, JSON.stringify(SUBJ)); go(tab); }
 }
 
 function download(name, text, mime = 'text/csv') {
@@ -1258,11 +1302,16 @@ function go(t) {
   $('#main').oninput = $('#main').onchange = $('#main').onclick = null;
   const groups = { setup: '기본', result: '결과', prep: 'Claude와 함께', export: '내보내기' };
   $('#nav').innerHTML = TABS.map(([k, n]) => `${groups[k] ? `<div class="grp">${groups[k]}</div>` : ''}<button class="${k === tab ? 'on' : ''}" data-tab="${k}"><i class="emo">${TAB_ICON[k] || '•'}</i>${esc(n.replace(/^[①-⑳]\s*/, ''))}</button>`).join('');
-  const ctx = [P.year && P.year + '학년도', P.semester && P.semester + '학기', P.gradeYear && P.gradeYear + '학년', P.subject].filter(Boolean);
-  $('#ctx').innerHTML = P.subject ? `<i class="emo">🏫</i>${esc(ctx.join(' '))} <span class="chip">학생 ${P.students.length}명</span>` : '<span class="muted">👋 ① 기초 설정에서 과목을 정하세요</span>';
+  chrome();
   VIEW[tab]();
 }
+function chrome() {
+  const ctx = [P.year && P.year + '학년도', P.semester && P.semester + '학기', P.gradeYear && P.gradeYear + '학년', P.subject].filter(Boolean);
+  $('#ctx').innerHTML = P.subject ? `<i class="emo">🏫</i>${esc(ctx.join(' '))} <span class="chip">학생 ${P.students.length}명</span>` : '<span class="muted">👋 ① 기초 설정에서 과목을 정하세요</span>';
+  $("#subjSel").innerHTML = SUBJ.items.map(x => `<option value="${esc(x.id)}" ${x.id === SUBJ.cur ? "selected" : ""}>${esc(subjLabel(subjOf(x.id)))}</option>`).join("") + `<option value="+">＋ 새 과목 추가</option>`;
+}
 $('#nav').addEventListener('click', e => { const b = e.target.closest('[data-tab]'); if (b) go(b.dataset.tab); });
+$('#subjSel').addEventListener('change', e => { const v = e.target.value; if (v === '+') addSubj(); else if (v !== SUBJ.cur) switchSubj(v); });
 
 const VIEW = {};
 
@@ -1295,7 +1344,16 @@ VIEW.setup = () => {
       <td><input type="text" data-c="${i}" data-k="weight" value="${esc(c.weight)}"></td>
       <td><button class="b d" data-del="${i}">삭제</button></td></tr>`).join('')}</tbody>
     <tfoot><tr><th colspan="3">반영 비율 합계</th><th id="wsum"></th><th></th></tr></tfoot></table>
-    <div class="row"><button class="b" id="addComp">평가 추가</button></div>`;
+    <div class="row"><button class="b" id="addComp">평가 추가</button></div>
+    <h2 style="margin-top:28px">내 과목 목록</h2>
+    <p class="help">가르치는 학년·과목마다 하나씩 만드세요. 과목마다 명단·점수·평가·작업 폴더가 따로입니다. 왼쪽 맨 위 "지금 과목"에서도 바꿀 수 있습니다.</p>
+    ${(() => { const rows = SUBJ.items.map(x => ({ x, p: subjOf(x.id) })); const key = p => [p.year, p.semester, p.gradeYear, (p.subject || '').trim()].join('|');
+      const dup = rows.filter(r => r.p.subject && rows.filter(o => key(o.p) === key(r.p)).length > 1);
+      return `${dup.length ? `<div class="box warn">같은 학년도·학기·학년·과목이 두 번 있습니다: ${[...new Set(dup.map(r => subjLabel(r.p)))].map(esc).join(', ')}. 작업 폴더가 겹치므로 하나를 지우거나 이름을 구분하세요.</div>` : ''}
+      <table><thead><tr><th>과목</th><th>학생</th><th>평가</th><th></th></tr></thead><tbody>${rows.map(({ x, p }) => `<tr${x.id === SUBJ.cur ? ' style="font-weight:700"' : ''}>
+        <td class="l">${esc(subjLabel(p))}${x.id === SUBJ.cur ? ' <span class="tag">지금 과목</span>' : ''}</td><td>${(p.students || []).length}명</td><td>${(p.components || []).length}개</td>
+        <td>${x.id === SUBJ.cur ? '' : `<button class="b" data-sopen="${esc(x.id)}">열기</button> `}<button class="b d" data-sdel="${esc(x.id)}">지우기</button></td></tr>`).join('')}</tbody></table>`; })()}
+    <div class="row"><button class="b p" id="addSubj">＋ 새 과목 추가</button></div>`;
   const wsum = () => {
     let s = Core.F(0n), ok = true;
     P.components.forEach(c => { const v = Core.parse(c.weight); if (v) s = Core.add(s, v); else ok = false; });
@@ -1307,9 +1365,12 @@ VIEW.setup = () => {
     const t = e.target;
     if (t.dataset.f) { let v = t.value; if (t.dataset.f === 'totalDigits') v = v === 'null' ? null : Number(v); P[t.dataset.f] = v; }
     else if (t.dataset.c != null) { P.components[+t.dataset.c][t.dataset.k] = t.value.trim(); wsum(); }
-    save();
+    save(); if (t.dataset.f) chrome();
   };
   $('#main').onclick = e => {
+    if (e.target.id === 'addSubj') return addSubj();
+    if (e.target.dataset.sopen) return switchSubj(e.target.dataset.sopen, 'setup');
+    if (e.target.dataset.sdel) return deleteSubj(e.target.dataset.sdel);
     if (e.target.id === 'addComp') { P.components.push({ id: 'c' + P.nextId++, name: '수행 ' + (P.components.filter(c => c.kind === '수행').length + 1), kind: '수행', max: '100', weight: '0' }); save(); VIEW.setup(); }
     const d = e.target.dataset.del;
     if (d != null) {
@@ -1328,20 +1389,133 @@ VIEW.setup = () => {
 function noNameWarn(why) {
   const n = P.students.filter(s => !String(s.name || "").trim()).length;
   if (!n) return "";
-  return `<div class="box warn"><b>이름이 빈 학생이 ${n}명 있습니다.</b> 나이스 성적 파일에는 이름이 없어서 반/번호로만 들어옵니다. ${why} <b>③ 명단</b>에 명렬표(학번, 이름, 반)를 붙여 넣어 주세요. 학번이 같으면 이름만 채워집니다.</div>`;
+  return `<div class="box warn"><b>이름이 빈 학생이 ${n}명 있습니다.</b> 나이스 성적 파일에는 이름이 없어서 반/번호로만 들어옵니다. ${why} <b>③ 명단</b>에서 나이스 명렬표 파일을 올려 주세요. 반/번호가 같은 학생은 이름만 채워집니다.</div>`;
 }
+// 나이스 명렬표 읽기. 학생 명렬표·수강생 명렬표·학급 일람표처럼 "성명" 칸과 반·번호(또는 학번, 반/번호) 칸이 있는 표를 찾아 읽는다.
+const Roster = (() => {
+  const nz = s => String(s ?? '').replace(/\s+/g, '');
+  const COLS = { name: /^(성명|이름|학생명|학생성명)$/, num: /^(번호|출석번호|번)$/, cls: /^(반|학급|학반)$/, clsnum: /^(반\/번호|반번호|학반\/번호|학년반번호)$/, sid: /^(학번|현재학번)$/, pid: /^(학생개인번호|개인번호)$/, grade: /^학년$/, status: /^(학적변동구분|학적변동|학적상태|학적|재적상태)$/ };
+  // rows: 2차원 글자 배열(시트 하나). 돌려주는 것: { list, bad, header } 또는 null(표를 못 찾음)
+  function readGrid(rows, fallbackGrade) {
+    let hr = -1, m = null;
+    for (let r = 0; r < Math.min(rows.length, 25) && hr < 0; r++) {
+      const mm = {};
+      rows[r].forEach((v, c) => { const h = nz(v); for (const [k, re] of Object.entries(COLS)) if (re.test(h) && mm[k] == null) mm[k] = c; });
+      if (mm.name != null && (mm.clsnum != null || mm.sid != null || mm.num != null)) { hr = r; m = mm; }
+    }
+    if (hr < 0) return null;
+    let tg = '', tc = '';
+    for (let r = 0; r < hr; r++) { const t = rows[r].join(' '); const x = /(\d)\s*학년\s*(\d+)\s*반/.exec(t); if (x) { tg = x[1]; tc = x[2]; } }
+    const list = [], bad = [];
+    for (let r = hr + 1; r < rows.length; r++) {
+      const g = k => m[k] == null ? '' : String(rows[r][m[k]] ?? '').trim();
+      const name = g('name'), sidRaw = nz(g('sid')), cn = nz(g('clsnum'));
+      let grade = nz(g('grade')).replace(/학년$/, ''), cls = nz(g('cls')).replace(/반$/, ''), num = nz(g('num')).replace(/번$/, '');
+      if (!name && !sidRaw && !cn && !/^\d+$/.test(num)) continue; // 빈 줄·합계 줄
+      if (/^\d+\/\d+$/.test(cn)) [cls, num] = cn.split('/');
+      if (/^\d{5}$/.test(sidRaw)) { grade ||= sidRaw[0]; cls ||= String(+sidRaw.slice(1, 3)); num ||= String(+sidRaw.slice(3)); }
+      if (!cls && tc) cls = tc;
+      grade ||= tg || fallbackGrade;
+      if (!/^\d+$/.test(cls) || !/^\d+$/.test(num)) { if (name || cn || sidRaw) bad.push(`${r + 1}행: 반·번호를 알 수 없음 (${[name, cn || sidRaw].filter(Boolean).join(' ')})`); continue; }
+      const st = g('status');
+      list.push({ grade: String(+grade || ''), cls: String(+cls), num: String(+num), name, pid: nz(g('pid')), sid: /^\d{5}$/.test(sidRaw) ? sidRaw : '', status: st && st !== '재학' ? st : '', row: r + 1 });
+    }
+    return { list, bad, header: Object.keys(m) };
+  }
+  async function readFile(file, fallbackGrade) {
+    const nm = file.name;
+    if (/\.xls$/i.test(nm)) throw new Error(`${nm}: 옛 엑셀 형식(.xls)은 읽을 수 없습니다. 엑셀에서 열어 "다른 이름으로 저장" → "Excel 통합 문서(.xlsx)"로 저장한 뒤 넣어 주세요.`);
+    let grids = [];
+    if (/\.csv$/i.test(nm)) grids = [Core.parseTable(await readText(file))];
+    else {
+      let book; try { book = await Xlsx.Book.open(await file.arrayBuffer()); } catch (e) { throw new Error(`${nm}: ${e.message}`); }
+      for (const sh of book.sheets) { const g = []; for (let r = 1; r <= sh.maxRow; r++) { const row = []; for (let c = 1; c <= sh.maxCol; c++) row.push(sh.text(r, c)); g.push(row); } grids.push(g); }
+    }
+    const out = { list: [], bad: [] }; let found = false;
+    for (const g of grids) { const x = readGrid(g, fallbackGrade); if (!x) continue; found = true; out.list.push(...x.list); out.bad.push(...x.bad); }
+    if (!found) throw new Error(`${nm}: 명렬표를 찾지 못했습니다. "성명" 칸과 반·번호(또는 학번, 반/번호) 칸이 있는 파일인지 확인하세요.`);
+    return out;
+  }
+  // 여러 파일을 합쳐 검사하고, 명단에 넣으면 어떻게 바뀌는지 계산한다(아직 넣지 않음).
+  function plan(list, students, grade) {
+    const errors = [], warns = [], byKey = new Map();
+    for (const x of list) {
+      const k = `${x.cls}/${x.num}`, o = byKey.get(k);
+      if (o) { if (o.name && x.name && o.name !== x.name) errors.push(`${k}: 두 줄의 이름이 다릅니다 (${o.name}, ${x.name}).`); else if (!o.name && x.name) byKey.set(k, x); continue; }
+      byKey.set(k, x);
+    }
+    const rows = [...byKey.values()].sort((a, b) => a.cls - b.cls || a.num - b.num);
+    const other = rows.filter(x => x.grade && grade && x.grade !== String(+grade));
+    if (other.length) warns.push(`이 과목은 ${grade}학년인데 다른 학년 학생이 ${other.length}명 있습니다(${other.slice(0, 5).map(x => `${x.grade}학년 ${x.cls}/${x.num}`).join(', ')}${other.length > 5 ? ' …' : ''}). 과목을 잘못 골랐는지 확인하세요.`);
+    const pids = new Map(); for (const x of rows) if (x.pid) { if (pids.has(x.pid)) errors.push(`개인번호 ${x.pid}가 두 학생(${pids.get(x.pid)}, ${x.cls}/${x.num})에게 있습니다.`); pids.set(x.pid, `${x.cls}/${x.num}`); }
+    const noName = rows.filter(x => !x.name).length;
+    if (noName) warns.push(`이름이 빈 학생이 ${noName}명 있습니다. 이름이 들어 있는 명렬표인지 확인하세요.`);
+    const add = [], upd = [], renamed = [], seen = new Set();
+    for (const x of rows) {
+      const s = (x.pid && students.find(y => y.pid === x.pid)) || students.find(y => String(+y.cls) === x.cls && String(+numOf(y)) === x.num);
+      if (s) { seen.add(s); upd.push({ s, x }); if (s.name && x.name && s.name !== x.name) renamed.push(`${x.cls}/${x.num}: ${s.name} → ${x.name}`); }
+      else add.push(x);
+    }
+    if (renamed.length) warns.push(`이미 있는 학생 중 이름이 바뀌는 학생 ${renamed.length}명: ${renamed.slice(0, 8).join(', ')}${renamed.length > 8 ? ' …' : ''}. 반·번호가 바뀐 것은 아닌지 확인하세요.`);
+    const missing = students.filter(s => !seen.has(s));
+    if (missing.length && students.length) warns.push(`지금 명단에 있지만 명렬표에 없는 학생 ${missing.length}명은 그대로 둡니다(${missing.slice(0, 6).map(s => `${clsNum(s)} ${s.name || ''}`.trim()).join(', ')}${missing.length > 6 ? ' …' : ''}). 이 과목을 듣지 않으면 아래 표에서 삭제하세요.`);
+    const stat = rows.filter(x => x.status);
+    if (stat.length) warns.push(`학적변동 학생 ${stat.length}명: ${stat.slice(0, 6).map(x => `${x.cls}/${x.num} ${x.status}`).join(', ')}. 명단에는 넣고 상태를 표시합니다.`);
+    return { rows, add, upd, errors, warns };
+  }
+  function apply(pl, grade) {
+    for (const { s, x } of pl.upd) { if (x.name) s.name = x.name; if (x.pid) s.pid = x.pid; s.cls = x.cls; s.num = x.num; s.status = x.status || ''; }
+    for (const x of pl.add) P.students.push({ sid: x.sid || (String(+(x.grade || grade)) + pad2(x.cls) + pad2(x.num)), name: x.name, cls: x.cls, num: x.num, pid: x.pid, status: x.status || '', code: '', scores: {}, src: {} });
+    P.students.sort((a, b) => (+a.cls - +b.cls) || (+numOf(a) - +numOf(b)));
+  }
+  return { readGrid, readFile, plan, apply };
+})();
+
+let rosterUI = { plan: null, files: [], msg: '' };
 VIEW.roster = () => {
   $('#main').oninput = $('#main').onchange = null;
+  const pl = rosterUI.plan;
   $('#main').innerHTML = `
     <h2>학생 명단 <span class="tag">${P.students.length}명</span></h2>
     ${noNameWarn("이름이 있어야 손글씨 답안의 이름 대조와, Claude에게 넘기는 자료에 이름이 섞였는지 검사가 제대로 됩니다.")}
-    <p class="help">엑셀에서 <b>학번, 이름, 반</b> 순서의 칸을 복사해 아래에 붙여 넣고 "명단에 추가"를 누르세요. 반은 비워도 됩니다. 이미 있는 학번은 이름과 반만 고칩니다.</p>
-    <textarea id="rosterIn" placeholder="10101&#9;김하늘&#9;1&#10;10102&#9;이바다&#9;1"></textarea>
-    <div class="row"><button class="b p" id="rosterAdd">명단에 추가</button><span id="rosterMsg"></span></div>
-    <div class="scroll"><table><thead><tr><th>순번</th><th>학번</th><th>이름</th><th>반</th><th></th></tr></thead><tbody>
-    ${P.students.map((s, i) => `<tr><td>${i + 1}</td><td>${esc(s.sid)}</td><td>${esc(s.name)}</td><td>${esc(s.cls)}</td><td><button class="b d" data-del="${i}">삭제</button></td></tr>`).join('') || '<tr><td colspan="5">명단이 없습니다.</td></tr>'}
+    <div class="card"><h3>나이스 명렬표 올리기</h3>
+      <p class="help">나이스에서 내려받은 <b>학생 명렬표·수강생 명렬표</b> 엑셀(.xlsx)을 고르세요. 반·강의실마다 파일이 따로면 한꺼번에 여러 개 골라도 됩니다. "성명"과 반·번호(또는 학번, 반/번호, 학생개인번호) 칸을 찾아 읽고, 넣기 전에 바뀌는 내용을 먼저 보여 줍니다. 이미 있는 학생은 개인번호나 반/번호로 찾아 이름만 채우고 점수는 그대로 둡니다.</p>
+      <div class="row"><input type="file" id="rosterFile" accept=".xlsx,.csv,.xls" multiple></div>
+      ${rosterUI.msg}
+      ${pl ? `<div class="box ${pl.errors.length ? 'err' : pl.warns.length ? 'warn' : 'ok'}"><b>${esc(rosterUI.files.join(', '))}</b>에서 학생 ${pl.rows.length}명을 읽었습니다. 새로 넣을 학생 ${pl.add.length}명, 이미 있는 학생 ${pl.upd.length}명.
+        ${pl.errors.length ? `<br><b>고칠 것</b><br>${pl.errors.map(esc).join('<br>')}` : ''}${pl.warns.length ? `<br><b>확인할 것</b><br>${pl.warns.map(esc).join('<br>')}` : ''}</div>
+        <div class="scroll" style="max-height:260px"><table><thead><tr><th>반/번호</th><th>이름</th><th>개인번호</th><th>학적</th><th></th></tr></thead><tbody>
+        ${pl.rows.map(x => `<tr><td>${x.cls}/${x.num}</td><td>${esc(x.name) || '<span class="muted">(빈칸)</span>'}</td><td>${esc(x.pid)}</td><td>${esc(x.status)}</td><td>${pl.add.includes(x) ? '<span class="tag">새로</span>' : ''}</td></tr>`).join('')}</tbody></table></div>
+        <div class="row"><button class="b p" id="rosterApply" ${pl.errors.length ? 'disabled' : ''}>이대로 명단에 넣기</button><button class="b" id="rosterCancel">취소</button></div>` : ''}
+    </div>
+    <details class="card"><summary style="cursor:pointer;font-weight:700">또는 엑셀에서 복사해 붙여 넣기</summary>
+      <p class="help">엑셀에서 <b>학번, 이름, 반</b> 순서의 칸을 복사해 붙여 넣고 "명단에 추가"를 누르세요. 이미 있는 학번은 이름과 반만 고칩니다.</p>
+      <textarea id="rosterIn" placeholder="10101&#9;김하늘&#9;1&#10;10102&#9;이바다&#9;1"></textarea>
+      <div class="row"><button class="b" id="rosterAdd">명단에 추가</button><span id="rosterMsg"></span></div>
+    </details>
+    <div class="scroll"><table><thead><tr><th>순번</th><th>학번</th><th>반/번호</th><th>이름</th><th>개인번호</th><th>학적</th><th></th></tr></thead><tbody>
+    ${P.students.map((s, i) => `<tr><td>${i + 1}</td><td>${esc(s.sid)}</td><td>${esc(clsNum(s))}</td><td>${esc(s.name)}</td><td>${esc(s.pid || '')}</td><td>${s.status ? `<span class="tag">${esc(s.status)}</span>` : ''}</td><td><button class="b d" data-del="${i}">삭제</button></td></tr>`).join('') || '<tr><td colspan="7">명단이 없습니다. 위에서 나이스 명렬표를 올리세요.</td></tr>'}
     </tbody></table></div>`;
+  $('#main').onchange = async e => {
+    if (e.target.id !== 'rosterFile' || !e.target.files.length) return;
+    const all = [], bad = [], errs = [], names = [];
+    for (const f of e.target.files) {
+      try { const r = await Roster.readFile(f, P.gradeYear); all.push(...r.list); bad.push(...r.bad.map(b => `${f.name} ${b}`)); names.push(f.name); }
+      catch (err) { errs.push(err.message); }
+    }
+    rosterUI.files = names;
+    rosterUI.plan = all.length ? Roster.plan(all, P.students, P.gradeYear) : null;
+    if (rosterUI.plan) rosterUI.plan.warns.push(...bad);
+    rosterUI.msg = errs.length ? `<div class="box err">${errs.map(esc).join('<br>')}</div>` : (!all.length ? '<div class="box warn">읽은 학생이 없습니다.</div>' : '');
+    VIEW.roster();
+  };
   $('#main').onclick = e => {
+    if (e.target.id === 'rosterApply' && rosterUI.plan) {
+      const p = rosterUI.plan; Roster.apply(p, P.gradeYear); save(); chrome();
+      rosterUI = { plan: null, files: [], msg: `<div class="box ok">명단에 넣었습니다. 새로 ${p.add.length}명, 이름·개인번호 채움 ${p.upd.length}명. 지금 명단 ${P.students.length}명.</div>` };
+      return VIEW.roster();
+    }
+    if (e.target.id === 'rosterCancel') { rosterUI = { plan: null, files: [], msg: '' }; return VIEW.roster(); }
     if (e.target.id === 'rosterAdd') {
       const rows = Core.parseTable($('#rosterIn').value).filter(r => /^\d+$/.test(r[0] || ''));
       if (!rows.length) { $('#rosterMsg').textContent = '학번(숫자)이 들어 있는 줄이 없습니다.'; return; }
@@ -2016,7 +2190,7 @@ async function perfFiles(comp, mode) {
     목표평균: cfg.target || null, 문항: Perf.parseItems(cfg.items).items.map(x => ({ 번호: x.id, 배점: x.pts })), 메모: cfg.note }, null, 2);
   if (mode === 'grade') {
     const tg = perfTargets(cfg);
-    if (!tg.length) throw new Error('채점할 학생이 없습니다. 왼쪽 ③ 명단에 명렬표(학번, 이름, 반)를 붙여 넣으세요. 대상 반을 정했다면 그 반 학생이 명단에 있는지도 확인하세요.');
+    if (!tg.length) throw new Error('채점할 학생이 없습니다. 왼쪽 ③ 명단에서 나이스 명렬표 파일을 올리세요. 대상 반을 정했다면 그 반 학생이 명단에 있는지도 확인하세요.');
     if (!hand) {
       if (tg.some(s => !s.code)) { const rnd = () => crypto.getRandomValues(new Uint32Array(1))[0] / 4294967296; Core.assignCodes(P.students, rnd); save(); }
       files['명단.csv'] = '\ufeff' + Core.toCSV([['임시번호'], ...tg.map(s => [s.code]).sort((a, b) => a[0].localeCompare(b[0]))]);
@@ -2108,9 +2282,10 @@ VIEW.perf = () => {
       <div class="row"><button class="b p" id="pMake">출제 작업 자료 만들기</button><button class="b" id="pMadeCheck">출제 결과 검사</button><input type="file" id="pMadeFile" accept=".csv"></div>
       <div id="pMadeOut">${perfUI.madeMsg || ''}</div>
     </div>
+    ${Shelf.card("perf", "만든 파일 보기 (문제·채점 결과)")}
 
     <div class="card"><h3>③ 채점 작업 자료 만들기</h3>
-      ${(() => { const n = perfTargets(cfg).length; return n ? `<p class="help">채점 대상 <b>${n}명</b> (③ 명단 기준${(cfg.classes || []).length ? `, 대상 반 ${esc(cfg.classes.join(","))}` : ""}). ${cfg.kind === "hand" ? "버튼을 누른 뒤 손글씨 답안 스캔(PDF·사진)을 같은 폴더에 넣으세요." : cfg.kind === "report" ? "아래에 학생 제출물 엑셀을 고른 뒤 버튼을 누르세요." : ""}</p>` : `<div class="box warn"><b>채점할 학생이 없습니다.</b> 왼쪽 <b>③ 명단</b>에 이 학년 학생 명렬표(학번, 이름, 반)를 붙여 넣거나, <b>② 나이스 파일 불러오기</b>로 성적 파일을 넣으면 학생이 생깁니다. 그다음 여기로 돌아와 버튼을 누르세요.</div>`; })()}
+      ${(() => { const n = perfTargets(cfg).length; return n ? `<p class="help">채점 대상 <b>${n}명</b> (③ 명단 기준${(cfg.classes || []).length ? `, 대상 반 ${esc(cfg.classes.join(","))}` : ""}). ${cfg.kind === "hand" ? "버튼을 누른 뒤 손글씨 답안 스캔(PDF·사진)을 같은 폴더에 넣으세요." : cfg.kind === "report" ? "아래에 학생 제출물 엑셀을 고른 뒤 버튼을 누르세요." : ""}</p>` : `<div class="box warn"><b>채점할 학생이 없습니다.</b> 왼쪽 <b>③ 명단</b>에서 나이스 명렬표 파일을 올리면 학생이 생깁니다. 그다음 여기로 돌아와 버튼을 누르세요.</div>`; })()}
       ${cfg.kind === 'report' ? `<div class="row"><span>제출물 엑셀(학번·본문 칸이 있는 파일)</span><input type="file" id="pSub" accept=".xlsx"></div>
         ${perfUI.sub ? `<div class="box ${perfUI.sub.unknown.length ? 'warn' : 'ok'}">제출물 ${perfUI.sub.n}명을 가명 처리했습니다(이름·학번 → 임시번호, 본문 속 이름·학번도 지움).${perfUI.sub.unknown.length ? `<br>명단에 없는 제출자 ${perfUI.sub.unknown.length}명은 빠졌습니다: ${perfUI.sub.unknown.slice(0, 15).join(', ')} <button class="b" id="pAddUnknown">이 학생들을 명단에 추가</button>` : ''}${perfUI.sub.dup.length ? `<br>두 번 제출한 학생 ${perfUI.sub.dup.length}명은 아래쪽(나중) 것을 씁니다.` : ''}</div>` : ''}` : ''}
       <div class="row"><button class="b p" id="pGrade">채점 작업 자료 만들기</button></div>
@@ -2134,6 +2309,7 @@ VIEW.perf = () => {
       <div class="row"><button class="b p" id="pConfirm">확정해서 성적에 넣기</button><button class="b" id="pClear">불러온 결과 지우기</button></div>
     </div>` : ''}`;
 
+  Shelf.fill("perf", comp);
   (async () => {
     const box = $('#pFolder'); if (!box) return;
     if (!WorkDir.supported && !WorkDir.override) { box.innerHTML = '이 브라우저는 작업 폴더를 쓸 수 없습니다(크롬·엣지·웨일 권장). 아래 버튼을 누르면 파일을 내려받으니, Claude 작업 폴더에 옮겨 넣으세요.'; return; }
@@ -2294,6 +2470,79 @@ async function hwpxText(buf) {
   }
   return lines;
 }
+
+// ── 만든 파일 보기: 작업 폴더에 Claude가 저장한 파일을 이 화면에서 바로 보거나(보기), 내려받아 한글·워드·엑셀로 연다(열기). ──
+const Shelf = (() => {
+  const SKIP = /^(출제지시|채점지시|지필출제지시|수업준비지시|세특지시)\.md$|^평가정보\.json$|^(출제검사|세특검사|검사결과|시험지검사)\.txt$|^~\$|^\.|desktop\.ini$/i;
+  const ICON = { hwpx: '📄', hwp: '📄', docx: '📝', doc: '📝', pdf: '📕', xlsx: '📊', csv: '📊', md: '🗒️', txt: '🗒️', json: '🗒️', png: '🖼️', jpg: '🖼️', jpeg: '🖼️', gif: '🖼️' };
+  const ext = n => (/\.([^.]+)$/.exec(n)?.[1] || '').toLowerCase();
+  const store = {};
+  const card = (id, title = '만든 파일 보기') => `<div class="card"><h3><span class="emo">📂</span> ${title} <button class="b" data-shelf-refresh="${id}" style="margin-left:auto">새로 고침</button></h3>
+    <p class="help">작업 폴더의 이 과목·평가 폴더에 Claude가 저장한 파일입니다. <b>보기</b>는 이 화면에서 바로 내용을 보여 주고, <b>열기</b>는 파일을 내려받아 한글·워드·엑셀로 엽니다(브라우저의 내려받기 목록에서 누르면 열립니다).</p>
+    <div id="shelf-${id}" class="muted">작업 폴더 확인 중…</div></div>`;
+  async function fill(id, folderComp, ask) {
+    const box = document.getElementById('shelf-' + id); if (!box) return;
+    store[id] = { comp: folderComp, list: [] };
+    if (!folderComp || !P.subject) { box.innerHTML = '① 기초 설정에서 과목을 정하면 여기에 만든 파일이 보입니다.'; return; }
+    const h = await WorkDir.saved();
+    if (!h) { box.innerHTML = '작업 폴더를 정하면 여기에 만든 파일이 보입니다.'; return; }
+    if (h.queryPermission && (await h.queryPermission({ mode: 'readwrite' })) !== 'granted') {
+      if (!ask) { box.innerHTML = `<button class="b" data-shelf-allow="${id}">작업 폴더 파일 보기</button> <span class="muted">브라우저가 작업 폴더를 다시 열어도 되는지 한 번 묻습니다.</span>`; return; }
+      if ((await h.requestPermission({ mode: 'readwrite' })) !== 'granted') { box.innerHTML = '작업 폴더를 볼 권한이 없습니다.'; return; }
+    }
+    let dir; try { dir = await h.getDirectoryHandle(WorkDir.folderName(folderComp)); } catch (e) { box.innerHTML = '아직 만든 파일이 없습니다. 작업 자료를 만들고 Claude 앱에서 작업한 뒤 "새로 고침"을 누르세요.'; return; }
+    const list = [];
+    for await (const [n, fh] of dir.entries()) if (fh.kind === 'file' && !SKIP.test(n)) list.push(await fh.getFile());
+    list.sort((a, b) => b.lastModified - a.lastModified);
+    store[id].list = list;
+    if (!list.length) { box.innerHTML = '아직 만든 파일이 없습니다. Claude 앱에서 작업한 뒤 "새로 고침"을 누르세요.'; return; }
+    const t = d => new Date(d).toLocaleString('ko-KR', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+    box.classList.remove('muted');
+    box.innerHTML = `<table style="width:100%"><thead><tr><th style="text-align:left">파일</th><th>크기</th><th>저장한 때</th><th></th></tr></thead><tbody>${list.map((f, i) => `<tr>
+      <td class="l"><span class="emo">${ICON[ext(f.name)] || '📎'}</span> ${esc(f.name)}</td><td>${f.size < 1024 * 1024 ? Math.max(1, Math.round(f.size / 1024)) + 'KB' : (f.size / 1048576).toFixed(1) + 'MB'}</td><td>${t(f.lastModified)}</td>
+      <td><button class="b p" data-shelf-view="${id}|${i}">보기</button> <button class="b" data-shelf-open="${id}|${i}">열기</button></td></tr>`).join('')}</tbody></table>`;
+  }
+  const tableHTML = rows => `<table>${rows.map((r, i) => `<tr>${r.map(v => i ? `<td class="l" style="white-space:pre-wrap">${esc(v)}</td>` : `<th>${esc(v)}</th>`).join('')}</tr>`).join('')}</table>`;
+  async function docxHTML(buf) {
+    const ents = await Xlsx.unzip(buf), d = ents.find(e => e.name === 'word/document.xml');
+    if (!d) throw new Error('워드(.docx) 문서가 아닙니다.');
+    const doc = new DOMParser().parseFromString(new TextDecoder().decode(d.data), 'application/xml');
+    const body = doc.getElementsByTagNameNS('*', 'body')[0]; if (!body) return '';
+    const ptext = p => { let s = ''; for (const n of p.getElementsByTagNameNS('*', '*')) { if (n.localName === 't') s += n.textContent; else if (n.localName === 'tab') s += '\t'; else if (n.localName === 'br') s += '\n'; } return s; };
+    let out = '';
+    for (const el of body.children) {
+      if (el.localName === 'p') out += `<p>${esc(ptext(el)) || '&nbsp;'}</p>`;
+      else if (el.localName === 'tbl') out += `<table>${[...el.children].filter(r => r.localName === 'tr').map(r => `<tr>${[...r.children].filter(c => c.localName === 'tc').map(c => `<td class="l" style="white-space:pre-wrap">${esc([...c.children].filter(p => p.localName === 'p').map(ptext).join('\n'))}</td>`).join('')}</tr>`).join('')}</table>`;
+    }
+    return out;
+  }
+  async function view(f) {
+    const v = $('#viewer'), body = $('#vBody'), e = ext(f.name);
+    $('#vTitle').textContent = f.name; v.classList.remove('hide'); v.dataset.url && URL.revokeObjectURL(v.dataset.url); v.dataset.url = '';
+    $('#vOpen').onclick = () => downloadBlob(f.name, f);
+    body.innerHTML = '<p class="muted">여는 중…</p>';
+    try {
+      let html = '', note = '';
+      if (e === 'hwpx') { html = (await hwpxText(await f.arrayBuffer())).map(l => `<p>${esc(l) || '&nbsp;'}</p>`).join(''); note = '글자만 보여 줍니다. 그림·수식·쪽 모양은 "열기"로 한글에서 확인하세요.'; }
+      else if (e === 'docx') { html = await docxHTML(await f.arrayBuffer()); note = '글자와 표만 보여 줍니다. 그림·수식·모양은 "열기"로 워드나 한글에서 확인하세요.'; }
+      else if (e === 'pdf' || /^(png|jpe?g|gif|webp)$/.test(e)) { const url = URL.createObjectURL(f); v.dataset.url = url; html = e === 'pdf' ? `<iframe src="${url}" style="width:100%;height:100%;border:0;min-height:70vh"></iframe>` : `<img src="${url}" style="max-width:100%">`; }
+      else if (e === 'xlsx') { const book = await Xlsx.Book.open(await f.arrayBuffer()); html = book.sheets.map(sh => { const rows = []; for (let r = 1; r <= Math.min(sh.maxRow, 400); r++) { const row = []; for (let c = 1; c <= sh.maxCol; c++) row.push(sh.text(r, c)); rows.push(row); } return `<h3>${esc(sh.name || '')}</h3>${tableHTML(rows)}`; }).join(''); }
+      else if (e === 'csv') html = tableHTML(Core.parseTable(await readText(f)));
+      else if (/^(md|txt|json)$/.test(e)) html = `<pre style="white-space:pre-wrap;font-family:inherit;line-height:1.75">${esc(await readText(f))}</pre>`;
+      else if (e === 'hwp') html = '<div class="box warn">옛 한글 형식(.hwp)은 이 화면에서 볼 수 없습니다. "열기"를 눌러 한글에서 여세요.</div>';
+      else html = '<div class="box">이 종류의 파일은 이 화면에서 볼 수 없습니다. "열기"를 눌러 여세요.</div>';
+      body.innerHTML = (note ? `<div class="box">${note}</div>` : '') + `<div class="doc">${html}</div>`;
+    } catch (err) { body.innerHTML = `<div class="box err">${esc(err.message)} "열기"를 눌러 프로그램에서 직접 여세요.</div>`; }
+  }
+  document.addEventListener('click', e => {
+    const b = e.target.closest('[data-shelf-view],[data-shelf-open],[data-shelf-refresh],[data-shelf-allow]'); if (!b) return;
+    if (b.dataset.shelfRefresh || b.dataset.shelfAllow) { const id = b.dataset.shelfRefresh || b.dataset.shelfAllow; return fill(id, store[id]?.comp, true); }
+    const [id, i] = (b.dataset.shelfView || b.dataset.shelfOpen).split('|'), f = store[id]?.list[+i]; if (!f) return;
+    if (b.dataset.shelfOpen) downloadBlob(f.name, f); else view(f);
+  });
+  document.addEventListener('keydown', e => { if (e.key === 'Escape') $('#viewer')?.classList.add('hide'); });
+  return { card, fill, view, docxHTML };
+})();
 // 만든 시험지(시험지.hwpx) 검사. 양식이 남아 있는지, 배점 표기 합, 정답·메모가 섞였는지
 async function checkPaper(dir, cfg, comp) {
   const errors = [], warns = [], files = await WorkDir.list(dir);
@@ -2693,7 +2942,9 @@ VIEW.prep = () => {
   $('#main').innerHTML = `<h2>수업 준비·지필 출제</h2>
     <p class="help">수업 자료와 시험 문항은 Claude 앱이 만듭니다. 이 화면은 설정과 참고 자료를 작업 폴더에 넘기고, 만들어진 결과가 자료 안에서 나왔는지·배점과 정답이 맞는지 검사합니다.</p>
     <div class="row"><button class="b ${mode === 'exam' ? 'p' : ''}" data-mode="exam">지필 출제</button><button class="b ${mode === 'lesson' ? 'p' : ''}" data-mode="lesson">수업 준비</button></div>
-    ${body}`;
+    ${body}
+    ${folder ? Shelf.card("prep", mode === "exam" ? "만든 파일 보기 (시험지·정답·채점 기준)" : "만든 파일 보기 (수업안·활동지)") : ""}`;
+  Shelf.fill("prep", folder);
 
   (async () => {
     const box = document.querySelector('.pFolder'); if (!box || !folder) return;
@@ -3301,7 +3552,7 @@ VIEW.file = () => {
   };
 };
 
-go('setup');
+{ const t = sessionStorage.getItem('gyogwa-tab'); sessionStorage.removeItem('gyogwa-tab'); go(t && VIEW[t] ? t : 'setup'); }
 
 // 앱으로 설치(크롬·엣지). 웹 주소로 열었을 때만 된다(파일을 직접 연 경우는 안 됨).
 (() => {
