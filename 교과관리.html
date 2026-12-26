@@ -36,6 +36,7 @@
   header .ctx { font-weight:700; font-size:14px; background:rgba(255,255,255,.85); backdrop-filter:blur(8px); border:1px solid var(--line); border-radius:999px; padding:6px 8px 6px 14px; display:inline-flex; align-items:center; gap:8px; box-shadow:0 2px 8px rgba(40,45,90,.05); }
   header .chip { background:var(--main-soft); color:var(--main-ink); border-radius:999px; padding:2px 10px; font-size:12px; font-weight:700; }
   header .sub { color:var(--muted); font-size:12.5px; margin-left:auto; }
+  header #backupState { margin-left:14px; cursor:pointer; } header #backupState:empty { display:none; } header .warnTxt { color:#b26a00; font-weight:600; }
   main { background:var(--surface); border:1px solid rgba(232,234,243,.9); border-radius:22px; box-shadow:var(--shadow); margin:4px 32px 32px; padding:30px 34px; min-height:420px; }
 
   /* 글자 */
@@ -188,6 +189,7 @@
     <header>
       <span class="ctx" id="ctx"></span>
       <span class="sub" id="saveState"></span>
+      <span class="sub" id="backupState" title="백업 설정 열기"></span>
     </header>
     <main id="main"></main>
   </div>
@@ -1267,6 +1269,7 @@ function save() {
       localStorage.setItem(KEY, JSON.stringify(P));
       $('#saveState').textContent = '자동 저장됨 ' + new Date().toLocaleTimeString('ko-KR');
     } catch (e) { $('#saveState').textContent = '자동 저장 실패: 저장 파일로 내보내세요'; }
+    Backup.soon();
   }, 300);
 }
 
@@ -1285,9 +1288,11 @@ function addSubj() {
   saveNow(); localStorage.setItem(keyOf(id), JSON.stringify(np));
   SUBJ.items.push({ id }); switchSubj(id, 'setup');
 }
-function deleteSubj(id) {
+async function deleteSubj(id) {
   const p = subjOf(id);
-  if (!confirm(`"${subjLabel(p)}" 과목을 지울까요?\n학생 ${(p.students || []).length}명과 점수·설정이 이 컴퓨터에서 지워지고 되돌릴 수 없습니다. 필요하면 먼저 ⑫ 저장·불러오기에서 저장 파일로 내보내세요.\n(작업 폴더의 파일은 그대로 남습니다.)`)) return;
+  let bk = '';
+  try { const d = await Backup.dir(true); if (d) { saveNow(); const n = await Backup.write(p, d); if (n) bk = `\n\n지우기 전에 백업 폴더에 남겼습니다: ${n}`; } } catch (e) {}
+  if (!confirm(`"${subjLabel(p)}" 과목을 지울까요?\n학생 ${(p.students || []).length}명과 점수·설정이 이 컴퓨터에서 지워지고 되돌릴 수 없습니다. 필요하면 먼저 ⑫ 저장·불러오기에서 저장 파일로 내보내세요.\n(작업 폴더의 파일은 그대로 남습니다.)${bk}`)) return;
   localStorage.removeItem(keyOf(id));
   SUBJ.items = SUBJ.items.filter(x => x.id !== id);
   if (!SUBJ.items.length) SUBJ.items = [{ id: 'a' }];
@@ -1425,8 +1430,18 @@ function viewHome() {
   $('#main').innerHTML = `<h2>할 일 <span class="tag">${esc(P.subject ? subjLabel(P) : '새 과목')}</span></h2>
     <p class="help">위에서부터 차례로 누르면 됩니다. 끝난 일에는 ✅가 붙습니다. (${doneN}/${TODO.length})</p>
     <div class="nextbox"><div><small>다음 할 일</small><b>${esc(next.title)}</b><span>${esc(next.desc)}</span></div><button class="b p big" data-todo="${TODO.indexOf(next)}">시작하기 →</button></div>
-    <div class="todo">${TODO.map((t, i) => `<button class="${t.done ? 'done' : ''} ${t === next ? 'cur' : ''}" data-todo="${i}"><i class="emo">${t.done ? '✅' : t.last ? '📤' : '⬜'}</i><span><b>${esc(t.title)}${t.opt ? ' <em>선택</em>' : ''}</b><small>${esc(t.desc)}</small></span><span class="go">›</span></button>`).join('')}</div>`;
-  $('#main').onclick = e => { const b = e.target.closest('[data-todo]'); if (b) TODO[+b.dataset.todo].go(); };
+    <div class="todo">${TODO.map((t, i) => `<button class="${t.done ? 'done' : ''} ${t === next ? 'cur' : ''}" data-todo="${i}"><i class="emo">${t.done ? '✅' : t.last ? '📤' : '⬜'}</i><span><b>${esc(t.title)}${t.opt ? ' <em>선택</em>' : ''}</b><small>${esc(t.desc)}</small></span><span class="go">›</span></button>`).join('')}</div>
+    <div id="homeBk"></div>`;
+  $('#main').onclick = e => {
+    const bk = e.target.closest('[data-bk]'); if (bk) return Backup.click(bk, () => tab === 'home' && viewHome());
+    const b = e.target.closest('[data-todo]'); if (b) TODO[+b.dataset.todo].go();
+  };
+  // 백업이 안 되고 있을 때만 알림(잘 되면 위쪽 "💾 백업 …" 표시만)
+  (async () => {
+    if (!WorkDir.supported && !Backup.override || !P.students.length) return;
+    const t = await Backup.target(), ok = t && await Backup.granted(t.h, false), L = Backup.last();
+    if (!ok || !L.at || Date.now() - L.at > 3 * 864e5) { const el = $('#homeBk'); if (el) Backup.box(el, false); }
+  })();
 }
 const pad2 = n => String(n).padStart(2, '0');
 const numOf = s => s.num || (/^\d{5}$/.test(s.sid) ? String(+s.sid.slice(3)) : '');
@@ -2359,6 +2374,143 @@ const WorkDir = {
   async write(dir, name, data) { const fh = await dir.getFileHandle(name, { create: true }); const w = await fh.createWritable(); await w.write(data); await w.close(); },
   async list(dir) { const out = []; for await (const [n, h] of dir.entries()) if (h.kind === 'file') out.push(n); return out.sort(); },
   async read(dir, name) { return (await (await dir.getFileHandle(name)).getFile()); },
+};
+
+// 자동 백업: 과목마다 하루에 파일 하나(같은 날은 덮어씀)를 백업 폴더에 남긴다. 과목마다 최근 KEEP개만 둔다.
+// 백업 폴더 = 선생님이 고른 폴더, 안 골랐으면 작업 폴더 안 "백업" 폴더. 파일 형식은 ⑫ 저장 파일과 같다.
+const Backup = {
+  KEEP: 30, LAST: 'gyogwa-backup-last', timer: null, busy: false, override: null,
+  async chosen() { try { return await WorkDir.idb('readonly', s => s.get('backup')); } catch (e) { return null; } },
+  async choose() { const h = await window.showDirectoryPicker({ id: 'gyogwa-backup', mode: 'readwrite' }); await WorkDir.idb('readwrite', s => s.put(h, 'backup')); return h; },
+  async useWorkDir() { await WorkDir.idb('readwrite', s => s.delete('backup')); },
+  // 어느 폴더에 쓰는지: { h, label, own } — 정해진 게 없으면 null
+  async target() {
+    if (this.override) return { h: this.override, label: '(시험용 폴더)', own: true };
+    const c = await this.chosen(); if (c) return { h: c, label: c.name, own: true };
+    const r = await WorkDir.saved(); if (r) return { h: r, label: `${r.name} › 백업`, own: false };
+    return null;
+  },
+  async granted(h, ask) {
+    if (!h.queryPermission) return true;
+    if ((await h.queryPermission({ mode: 'readwrite' })) === 'granted') return true;
+    return ask ? (await h.requestPermission({ mode: 'readwrite' })) === 'granted' : false;
+  },
+  // ask=true는 버튼을 눌렀을 때만(브라우저가 허락을 물을 수 있음)
+  async dir(ask = false) {
+    const t = await this.target(); if (!t) return null;
+    if (!(await this.granted(t.h, ask))) return null;
+    return t.own ? t.h : t.h.getDirectoryHandle('백업', { create: true });
+  },
+  prefix(p) { return [p.year && p.year + '년', p.semester && p.semester + '학기', p.gradeYear && p.gradeYear + '학년', p.subject || '과목이름없음'].filter(Boolean).join('_').replace(/[\\/:*?"<>|]/g, '_').replace(/[. ]+$/, '') + '_'; },
+  today() { const d = new Date(); return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`; },
+  last() { try { return JSON.parse(localStorage.getItem(this.LAST)) || {}; } catch (e) { return {}; } },
+  // 과목 하나(p)를 백업. 폴더를 못 쓰면 false
+  async write(p, d) {
+    if (!p || !(p.students || []).length) return false; // 학생이 없는 과목은 남기지 않음(새 컴퓨터의 빈 과목이 그날 백업을 덮지 않도록)
+    const pre = this.prefix(p), name = pre + this.today() + '.json';
+    await WorkDir.write(d, name, JSON.stringify(p, null, 1));
+    const olds = (await WorkDir.list(d)).filter(n => n.startsWith(pre) && /^\d{4}-\d\d-\d\d\.json$/.test(n.slice(pre.length))).sort();
+    for (const n of olds.slice(0, Math.max(0, olds.length - this.KEEP))) await d.removeEntry(n);
+    return name;
+  },
+  // 지금 과목(또는 모든 과목)을 백업하고 결과를 기록한다
+  async run({ all = false, ask = false } = {}) {
+    if (this.busy) return null; this.busy = true;
+    try {
+      const d = await this.dir(ask);
+      if (!d) return null;
+      saveNow();
+      const ps = all ? SUBJ.items.map(x => subjOf(x.id)) : [P];
+      const names = [];
+      for (const p of ps) { const n = await this.write(p, d); if (n) names.push(n); }
+      const info = { at: Date.now(), files: names };
+      localStorage.setItem(this.LAST, JSON.stringify(info));
+      this.paint();
+      return info;
+    } catch (e) {
+      localStorage.setItem(this.LAST, JSON.stringify({ ...this.last(), err: e.message, errAt: Date.now() }));
+      this.paint();
+      return null;
+    } finally { this.busy = false; }
+  },
+  // 고칠 때마다 부르면 조용해진 뒤 한 번 백업(구글 드라이브에 너무 자주 쓰지 않도록)
+  soon(ms = 15000) { clearTimeout(this.timer); this.timer = setTimeout(() => this.run(), ms); },
+  ago(t) { const s = (Date.now() - t) / 1000; return s < 90 ? '방금' : s < 3600 ? `${Math.round(s / 60)}분 전` : new Date(t).toLocaleString('ko-KR', { month: 'long', day: 'numeric', hour: 'numeric', minute: '2-digit' }); },
+  // 왼쪽 아래 저장 표시 옆에 한 줄
+  async paint() {
+    const el = $('#backupState'); if (!el) return;
+    const t = await this.target(), L = this.last();
+    if (!t) { el.innerHTML = '💾 백업 폴더 없음'; el.className = 'sub warnTxt'; return; }
+    const ok = await this.granted(t.h, false);
+    el.className = 'sub' + (ok && L.at ? '' : ' warnTxt');
+    el.textContent = !ok ? '💾 백업 폴더 허용 필요' : L.at ? `💾 백업 ${this.ago(L.at)}` : '💾 아직 백업 없음';
+  },
+  // 할 일·⑫ 화면에 넣는 상자
+  async box(el, full) {
+    const t = await this.target(), L = this.last();
+    const ok = t && await this.granted(t.h, false);
+    const when = L.at ? `마지막 백업: <b>${esc(this.ago(L.at))}</b>${L.files?.length ? ` (${esc(L.files.join(', '))})` : ''}` : '아직 백업한 적이 없습니다.';
+    const err = L.errAt && (!L.at || L.errAt > L.at) ? `<br>최근 백업 실패: ${esc(L.err)}` : '';
+    let h;
+    if (!WorkDir.supported && !this.override) h = `<div class="box warn">이 브라우저는 폴더에 자동 백업을 할 수 없습니다(크롬·엣지·웨일 권장). ⑫ 저장·불러오기에서 저장 파일로 내보내세요.</div>`;
+    else if (!t) h = `<div class="box warn">백업 폴더가 정해지지 않았습니다. 지금 입력한 자료는 이 브라우저 안에만 있어서, 브라우저 기록을 지우거나 컴퓨터를 바꾸면 사라집니다.
+      <div class="row"><button class="b p" data-bk="choose">백업 폴더 정하기</button></div></div>`;
+    else if (!ok) h = `<div class="box warn">백업 폴더(<b>${esc(t.label)}</b>)를 다시 써도 되는지 브라우저가 묻습니다. 허용해야 자동 백업이 됩니다. ${when}
+      <div class="row"><button class="b p" data-bk="allow">백업 폴더 허용</button></div></div>`;
+    else h = `<div class="box ${err ? 'warn' : 'ok'}">백업 폴더: <b>${esc(t.label)}</b> · ${when}${err}
+      ${full ? '' : `<div class="row"><button class="b" data-bk="now">지금 백업</button></div>`}</div>`;
+    if (full && t && (WorkDir.supported || this.override)) h += `<div class="row"><button class="b p" data-bk="now">지금 모든 과목 백업</button>
+      <button class="b" data-bk="choose">다른 폴더로 바꾸기</button>${t.own && !this.override ? '<button class="b" data-bk="work">작업 폴더 안 "백업" 폴더 쓰기</button>' : ''}</div>`;
+    el.innerHTML = h;
+    this.paint();
+  },
+  // data-bk 버튼 처리. 끝나면 again()으로 화면을 다시 그린다
+  async click(btn, again) {
+    const k = btn.dataset.bk;
+    try {
+      if (k === 'choose') {
+        const r = await WorkDir.saved();
+        if (!(await this.chosen()) && r && confirm(`작업 폴더(${r.name}) 안에 "백업" 폴더를 만들어 쓸까요?\n\n[취소]를 누르면 다른 폴더를 고릅니다.`)) { await this.granted(r, true); }
+        else {
+          alert('백업 폴더를 고르세요. 구글 드라이브 안의 폴더를 고르면 인터넷에도 보관됩니다.\n\n백업 파일에는 학생 이름과 학번이 들어 있습니다. 학교 지침에 맞는 곳을 고르세요.');
+          await this.choose();
+        }
+        await this.run({ all: true, ask: true });
+      }
+      if (k === 'allow') { const t = await this.target(); if (t) await this.granted(t.h, true); await this.run({ all: true }); }
+      if (k === 'work') { await this.useWorkDir(); const r = await WorkDir.saved(); if (r) await this.granted(r, true); await this.run({ all: true }); }
+      if (k === 'now') { const r = await this.run({ all: true, ask: true }); if (!r) alert('백업하지 못했습니다. 백업 폴더와 허용 여부를 확인하세요.'); }
+    } catch (e) { if (e.name !== 'AbortError') alert('백업 폴더 오류: ' + e.message); }
+    this.paint(); again();
+  },
+  // 되살리기: 백업 폴더의 파일 목록(과목별, 최신 먼저)
+  async listAll(ask) {
+    const d = await this.dir(ask); if (!d) return null;
+    const out = [];
+    for (const n of await WorkDir.list(d)) {
+      const m = /^(.*)_(\d{4}-\d\d-\d\d)(?:_(.+))?\.json$/.exec(n); if (!m) continue;
+      try {
+        const p = JSON.parse(await (await WorkDir.read(d, n)).text());
+        if (p.version !== 1 || !Array.isArray(p.students) || !Array.isArray(p.components)) continue;
+        out.push({ name: n, group: m[1], date: m[2], note: m[3] || "", p });
+      } catch (e) { /* 깨진 파일은 건너뜀 */ }
+    }
+    return out.sort((a, b) => a.group.localeCompare(b.group, 'ko') || b.date.localeCompare(a.date));
+  },
+  // 같은 학년도·학기·학년·과목이 이 브라우저에 있으면 그 과목 id
+  same(p) { return SUBJ.items.map(x => x.id).find(id => { const q = subjOf(id); return q.subject && q.subject === p.subject && q.year === p.year && q.semester === p.semester && q.gradeYear === p.gradeYear; }); },
+  restore(p) {
+    const id0 = this.same(p);
+    if (id0) {
+      const q = subjOf(id0);
+      if (!confirm(`이 브라우저에 같은 과목 "${subjLabel(q)}"(학생 ${(q.students || []).length}명)이 있습니다.\n백업한 내용(학생 ${p.students.length}명)으로 바꿀까요?\n\n지금 내용은 바꾸기 전에 백업 폴더에 한 번 더 남겨 둡니다.`)) return false;
+      return { id: id0, replace: true };
+    }
+    if (!confirm(`"${subjLabel(p)}"(학생 ${p.students.length}명)을 새 과목으로 불러올까요?`)) return false;
+    // 아무것도 넣지 않은 빈 과목(새 브라우저의 첫 과목)이 있으면 그 자리에 넣는다
+    const empty = SUBJ.items.map(x => x.id).find(id => { const q = subjOf(id); return !q.subject && !(q.students || []).length; });
+    return { id: empty || Date.now().toString(36), replace: false, reuse: !!empty };
+  },
 };
 
 const perfUI = { cid: null, runs: [], sub: null, msg: '' };
@@ -3783,7 +3935,39 @@ VIEW.file = () => {
     <div class="row"><button class="b p" id="expAll">저장 파일 내보내기</button>
       <label class="b">저장 파일 불러오기 <input type="file" id="impAll" accept=".json" class="hide"></label>
       <button class="b d" id="reset">모두 지우고 새로 시작</button></div>
-    <div id="fileMsg"></div>`;
+    <div id="fileMsg"></div>
+    <h3>자동 백업</h3>
+    <p class="help">백업 폴더를 정해 두면 고칠 때마다(조용해진 뒤 15초쯤 지나) 과목별 저장 파일을 그 폴더에 남깁니다. 과목마다 하루에 파일 하나이고, 최근 ${Backup.KEEP}일치만 둡니다.<br>
+    구글 드라이브 안의 폴더를 고르면 인터넷에도 보관되어, 컴퓨터를 바꾸거나 브라우저 기록을 지워도 아래 "백업에서 되살리기"로 그대로 이어서 할 수 있습니다. 백업 파일에는 학생 이름과 학번이 들어 있으니 학교 지침에 맞는 곳을 고르세요.</p>
+    <div id="bkBox"></div>
+    <h3>백업에서 되살리기</h3>
+    <p class="help">다른 컴퓨터나 새 브라우저에서는 먼저 위에서 같은 백업 폴더를 고른 뒤 누르세요.</p>
+    <div class="row"><button class="b" id="bkList">백업 목록 보기</button></div>
+    <div id="bkOut"></div>`;
+  const again = () => Backup.box($('#bkBox'), true);
+  again();
+  const showList = async ask => {
+    const L = await Backup.listAll(ask);
+    if (!L) { $('#bkOut').innerHTML = '<div class="box warn">백업 폴더가 정해지지 않았거나 허용되지 않았습니다. 위에서 먼저 정하세요.</div>'; return; }
+    if (!L.length) { $('#bkOut').innerHTML = '<div class="box warn">백업 폴더에 백업 파일이 없습니다.</div>'; return; }
+    Backup.found = L;
+    let g = '';
+    $('#bkOut').innerHTML = `<table><tr><th>과목</th><th>날짜</th><th>학생</th><th>확정</th><th></th></tr>${L.map((x, i) => {
+      const fin = Object.values(x.p.perf || {}).reduce((a, s) => a + Object.keys(s.confirmed || {}).length, 0), set = Object.keys(x.p.seteuk?.final || {}).length;
+      const head = x.group !== g; g = x.group;
+      return `<tr${head ? ' style="border-top:2px solid var(--line)"' : ''}><td>${head ? esc(subjLabel(x.p)) : ''}</td><td>${esc(x.date)}${x.note ? ` <small>(${esc(x.note)})</small>` : ''}</td><td>${x.p.students.length}명</td><td><small>수행 ${fin}건 · 세특 ${set}명</small></td><td><button class="b" data-bkr="${i}">불러오기</button></td></tr>`;
+    }).join('')}</table>`;
+  };
+  $('#bkOut').onclick = async e => {
+    const b = e.target.closest('[data-bkr]'); if (!b) return;
+    const x = Backup.found[+b.dataset.bkr], r = Backup.restore(x.p); if (!r) return;
+    if (r.replace) {
+      try { const d = await Backup.dir(true); if (d) { saveNow(); await WorkDir.write(d, Backup.prefix(subjOf(r.id)) + Backup.today() + '_되살리기전.json', JSON.stringify(subjOf(r.id), null, 1)); } } catch (err) { if (!confirm('지금 내용을 백업하지 못했습니다(' + err.message + '). 그래도 바꿀까요?')) return; }
+    }
+    if (r.id === SUBJ.cur) P = x.p; else { saveNow(); localStorage.setItem(keyOf(r.id), JSON.stringify(x.p)); }
+    if (!r.replace && !r.reuse) SUBJ.items.push({ id: r.id });
+    switchSubj(r.id, 'home');
+  };
   $('#impAll').onchange = async e => {
     const f = e.target.files[0]; if (!f) return;
     try {
@@ -3795,15 +3979,23 @@ VIEW.file = () => {
     } catch (err) { $('#fileMsg').innerHTML = `<div class="box err">이 프로그램의 저장 파일이 아닙니다. (${esc(err.message)})</div>`; }
   };
   $('#main').onclick = e => {
+    const bk = e.target.closest('[data-bk]'); if (bk) return Backup.click(bk, again);
+    if (e.target.id === 'bkList') return showList(true);
     if (e.target.id === 'expAll') download(`교과관리_${fileTag()}_${new Date().toISOString().slice(0, 10)}.json`, JSON.stringify(P, null, 1), 'application/json');
     if (e.target.id === 'reset') {
-      if (!confirm('입력한 내용이 모두 지워집니다. 저장 파일을 내보냈는지 확인하세요. 지울까요?')) return;
-      P = blank(); save(); go('setup');
+      return (async () => {
+        const r = await Backup.run({ ask: true });
+        if (!confirm(`입력한 내용이 모두 지워집니다. ${r?.files?.length ? `지우기 전에 백업 폴더에 남겼습니다: ${r.files.join(', ')}` : '저장 파일을 내보냈는지 확인하세요.'} 지울까요?`)) return;
+        P = blank(); save(); go('setup');
+      })();
     }
   };
 };
 
 { const t = sessionStorage.getItem('gyogwa-tab'); sessionStorage.removeItem('gyogwa-tab'); go(t && VIEW[t] ? t : 'home'); }
+// 자동 백업: 위쪽 표시, 누르면 ⑫로. 열 때 한 번(이미 허용된 경우만), 표시는 1분마다 고침
+$('#backupState').onclick = () => go('file');
+Backup.paint(); setTimeout(() => Backup.run(), 3000); setInterval(() => Backup.paint(), 60000);
 
 // 앱으로 설치(크롬·엣지). 웹 주소로 열었을 때만 된다(파일을 직접 연 경우는 안 됨).
 (() => {
